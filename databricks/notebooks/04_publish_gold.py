@@ -84,7 +84,7 @@ SELECT
   count(DISTINCT v.vendor_id)                 AS vendors_failing,
   count(DISTINCT v.template_id)               AS templates,
   sum(v.rows)                                 AS rows_failing,
-  first(c.signal, true)                       AS signal,
+  coalesce(first(c.signal, true), 'not_validated') AS signal,  -- unregistered or unreadable files are not correlated
   first(v.description)                        AS example_description
 FROM {CATALOG}.ops.rule_violations v
 JOIN latest USING (period, run_id)

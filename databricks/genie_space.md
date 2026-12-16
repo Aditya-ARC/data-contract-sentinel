@@ -26,7 +26,7 @@ contract. Ask which vendors are failing, why, and what was loaded.
 ## General instructions
 
 - A vendor's health is `red` when its latest file was blocked or unreadable, `amber` when some rows were quarantined, and `green` when everything loaded.
-- `signal` in `rule_failures` means: `isolated` (one vendor), `clustered` (a few vendors on one template), `template_wide` (most vendors on one template), `widespread` (many vendors across templates, usually a contract or upstream change rather than a vendor problem).
+- `signal` in `rule_failures` means: `isolated` (one vendor), `clustered` (a few vendors on one template), `template_wide` (most vendors on one template), `widespread` (many vendors across templates, usually a contract or upstream change rather than a vendor problem), `not_validated` (the file could not be validated at all, for example an unregistered vendor).
 - `tier = 'high_volume'` vendors matter most; mention them first when ranking problems.
 - Commission amounts are in US dollars. Chargebacks are negative amounts.
 - `rule_ids` in quarantine is a semicolon-separated list of contract rule ids.
