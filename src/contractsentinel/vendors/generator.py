@@ -378,7 +378,7 @@ def generate(
             events.append({"scenario": "source_defect", "detail": kind})
         if v.vendor_id in picks["new_product_line"]:
             for row in rng.sample(rows, k=min(len(rows), rng.randint(1, 3))):
-                row["product_line"] = "VISION" if v.template_id != "csv_coded" else "5"
+                row["product_line"] = "VISION"  # coded vendors send the new value as text too
             events.append({"scenario": "new_product_line", "detail": "VISION"})
 
         date_override = None

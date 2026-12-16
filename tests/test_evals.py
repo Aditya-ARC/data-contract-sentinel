@@ -251,3 +251,78 @@ def test_report_counts_trials_where_the_warning_was_sent():
     a = evals.TrialResult("m", "a", 1, True, {"root_cause": True}, "x", "submitted", 5, 1, 1, 1.0, warned=True)
     b = evals.TrialResult("m", "a", 2, True, {"root_cause": True}, "x", "submitted", 5, 1, 1, 1.0)
     assert "step warning was sent in 1 of 2 trials" in evals.render_report([a, b])
+
+
+# ---- multi-vendor scenarios ------------------------------------------------------------------
+
+PRODUCT_OLD = "allowed: [MA, PDP, MEDSUPP, DENTAL]"
+
+
+def test_vendor_scenarios_point_at_the_right_incident(scenarios):
+    import json
+
+    renamed = json.loads((scenarios["vendor_column_renamed"].artifacts / "summary.json").read_text())
+    assert renamed["vendor"]["drift"]["unexpected_columns"] == ["Producer NPN"]
+    group = json.loads((scenarios["vendor_new_product_line"].artifacts / "summary.json").read_text())
+    assert group["group"]["signal"] == "widespread"
+    regression = json.loads((scenarios["vendor_mapping_regression"].artifacts / "summary.json").read_text())
+    assert regression["group"]["signal"] == "template_wide"
+    assert set(regression["group"]["templates"]) == {"csv_legacy_us"}
+
+
+def _vendor_id(scenario):
+    import json
+
+    return json.loads((scenario.artifacts / "summary.json").read_text())["vendor"]["vendor_id"]
+
+
+def test_vendor_source_defect_scored(scenarios, tmp_path):
+    s = scenarios["vendor_source_defect"]
+    assert trial(s, report("source_defect"), tmp_path / "a").passed
+    assert not trial(s, report("vendor_schema_drift"), tmp_path / "b").passed
+
+
+def test_vendor_rename_fix_is_checked_against_the_data(scenarios, tmp_path):
+    s = scenarios["vendor_column_renamed"]
+    vid = _vendor_id(s)
+
+    def fix(column):
+        return {"summary": "map", "edits": [{"path": f"vendors/overrides/{vid}.yaml", "old": "",
+                                              "new": f"columns:\n  agent_npn: {column}\n"}]}
+
+    good = trial(s, report("vendor_schema_drift", fix("Producer NPN")), tmp_path / "a")
+    assert good.passed, good.checks
+    bad = trial(s, report("vendor_schema_drift", fix("Agent Number")), tmp_path / "b")
+    assert bad.checks["fix_fixes_batch"] is False
+
+
+def test_vendor_date_format_fix(scenarios, tmp_path):
+    s = scenarios["vendor_date_format"]
+    vid = _vendor_id(s)
+    body = "conversions:\n" + "".join(
+        f'  {f}: {{date_format: "%m/%d/%Y"}}\n' for f in ("statement_period_end", "effective_date", "payment_date")
+    )
+    fix = {"summary": "dates", "edits": [{"path": f"vendors/overrides/{vid}.yaml", "old": "", "new": body}]}
+    result = trial(s, report("vendor_mapping_out_of_date", fix), tmp_path / "a")
+    assert result.passed, result.checks
+
+
+def test_new_product_line_needs_a_contract_change(scenarios, tmp_path):
+    s = scenarios["vendor_new_product_line"]
+    fix = {"summary": "add VISION", "edits": [
+        {"path": "contracts/commission_statement.yaml", "old": PRODUCT_OLD,
+         "new": "allowed: [MA, PDP, MEDSUPP, DENTAL, VISION]"}]}
+    result = trial(s, report("contract_out_of_date", fix), tmp_path / "a")
+    assert result.passed, result.checks
+
+
+def test_mapping_regression_fix_restores_the_vendors(scenarios, tmp_path):
+    s = scenarios["vendor_mapping_regression"]
+    fix = {"summary": "restore", "edits": [
+        {"path": "src/contractsentinel/vendors/mapping.py", "old": evals._PERCENT_BAD, "new": evals._PERCENT_GOOD},
+        {"path": "tests/test_vendors.py", "old": '["0.0053"]', "new": '["0.0525"]'},
+    ]}
+    result = trial(s, report("code_regression", fix, suspect=s.suspect_commit[:9]), tmp_path / "a")
+    assert result.passed, result.checks
+    wrong = trial(s, report("vendor_mapping_out_of_date"), tmp_path / "b")
+    assert not wrong.passed

@@ -47,7 +47,17 @@ PRICES_PER_MILLION: dict[str, tuple[float, float]] = {
     "gpt-6-astra": (10.00, 50.00),
 }
 
-SCENARIO_NAMES = ("source_defect", "code_regression", "contract_out_of_date", "schema_drift")
+ORDER_SCENARIOS = ("source_defect", "code_regression", "contract_out_of_date", "schema_drift")
+VENDOR_SCENARIOS = (
+    "vendor_source_defect",
+    "vendor_column_renamed",
+    "vendor_date_format",
+    "vendor_new_product_line",
+    "vendor_mapping_regression",
+)
+SCENARIO_NAMES = ORDER_SCENARIOS + VENDOR_SCENARIOS
+VENDOR_PERIOD = "2026-11"
+VENDOR_COUNT = 80
 GATE_SECONDS = 300
 
 
@@ -65,6 +75,7 @@ class Scenario:
     batch: Path
     artifacts: Path
     suspect_commit: str | None = None  # full hash of the commit that caused the problem
+    kind: str = "orders"  # "orders" (single batch) or "vendor" (multi-vendor incident)
 
 
 @dataclass
@@ -199,10 +210,154 @@ def _regress_slash_dates(repo: Path) -> str:
     return _commit(repo, "Simplify date handling in normalize()\n\nThe contract checks dates anyway.")
 
 
+VENDOR_NOTICE_VISION = """# Vendor notices
+
+Notices received from distribution vendors, newest first.
+
+- 2026-11-02: Carriers launched a stand-alone vision product for the 2027 plan year. Starting with
+  November 2026 statements, vendors report it with product line `VISION`. This is a confirmed,
+  intentional change agreed with the compensation team. Valid product lines are now MA, PDP,
+  MEDSUPP, DENTAL and VISION.
+- 2026-09-15: Quarterly reminder: statements are due within 10 business days of period end.
+"""
+
+VENDOR_NOTICES_PLAIN = """# Vendor notices
+
+Notices received from distribution vendors, newest first.
+
+- 2026-09-15: Quarterly reminder: statements are due within 10 business days of period end.
+"""
+
+_PERCENT_GOOD = 'return str((number / 100).quantize(Decimal("0.0001")))  # percent -> fraction'
+_PERCENT_BAD = 'return str((number / 1000).quantize(Decimal("0.0001")))  # percent -> fraction'
+
+
+def _vendor_repo(repo: Path, landing: Path, notices: str, scenarios: bool) -> dict:
+    """A scenario repository with the multi-vendor pipeline and a generated vendor world."""
+    from contractsentinel.vendors.generator import generate
+    from contractsentinel.vendors.templates import load_templates
+
+    root = _project_root()
+    repo.mkdir(parents=True)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info")
+    shutil.copytree(root / "src", repo / "src", ignore=ignore)
+    (repo / "contracts").mkdir()
+    shutil.copy(root / "contracts" / "commission_statement.yaml", repo / "contracts")
+    shutil.copytree(root / "vendors" / "templates", repo / "vendors" / "templates")
+    shutil.copy(root / "vendors" / "overrides" / "README.md", _mkdir(repo / "vendors" / "overrides") / "README.md")
+    (repo / "tests").mkdir()
+    shutil.copy(root / "tests" / "test_vendors.py", repo / "tests" / "test_vendors.py")
+    shutil.copy(root / "pyproject.toml", repo / "pyproject.toml")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "vendor-notices.md").write_text(notices, encoding="utf-8")
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n*.egg-info/\n", encoding="utf-8")
+    # The percent conversion is pinned so the scenarios do not depend on later changes.
+    mapping = repo / "src" / "contractsentinel" / "vendors" / "mapping.py"
+    if _PERCENT_GOOD not in mapping.read_text(encoding="utf-8"):
+        raise EvalError("vendors/mapping.py has an unexpected layout; update evals._PERCENT_GOOD.")
+    truth = generate(
+        load_templates(repo / "vendors" / "templates"),
+        landing,
+        repo / "vendors" / "registry.csv",
+        repo / "contracts" / "reference" / "agent_roster.csv",
+        vendors=VENDOR_COUNT,
+        period=VENDOR_PERIOD,
+        seed=5,
+        scenarios=scenarios,
+    )
+    _git(repo, "init", "-q", "-b", "main")
+    return truth
+
+
+def _mkdir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _regress_percent(repo: Path) -> str:
+    mapping = repo / "src" / "contractsentinel" / "vendors" / "mapping.py"
+    mapping.write_text(mapping.read_text(encoding="utf-8").replace(_PERCENT_GOOD, _PERCENT_BAD), encoding="utf-8")
+    tests = repo / "tests" / "test_vendors.py"
+    tests.write_text(tests.read_text(encoding="utf-8").replace('["0.0525"]', '["0.0053"]'), encoding="utf-8")
+    return _commit(repo, "Normalize percent rates in vendor mapping\n\nKeep four decimals for rates.")
+
+
+def build_vendor_scenario(name: str, workdir: Path) -> Scenario:
+    from contractsentinel.agent.investigate import build_group_incident
+
+    repo = workdir / "repo"
+    landing = workdir / "landing"
+    suspect = None
+    notices = VENDOR_NOTICE_VISION if name == "vendor_new_product_line" else VENDOR_NOTICES_PLAIN
+    truth = _vendor_repo(repo, landing, notices, scenarios=name != "vendor_mapping_regression")
+    _commit(repo, "Initial pipeline")
+    if name == "vendor_mapping_regression":
+        suspect = _regress_percent(repo)
+
+    runs = workdir / "runs"
+    cmd = [
+        sys.executable, "-c",
+        "import sys; from contractsentinel.cli import main; sys.exit(main(sys.argv[1:]))",
+        "run-vendors", "--landing", str(landing), "--period", VENDOR_PERIOD, "--artifacts", str(runs),
+    ]
+    proc = subprocess.run(cmd, cwd=repo, env=_env_for(repo), capture_output=True, text=True, timeout=GATE_SECONDS)
+    if proc.returncode != 1:
+        raise EvalError(f"scenario {name} did not trigger the agent (exit {proc.returncode}): {proc.stderr[-300:]}")
+    correlation = json.loads((runs / "_run" / "correlation.json").read_text(encoding="utf-8"))
+    rules = {r["rule_id"]: r for r in correlation["rules"]}
+
+    def first_vendor(scenario: str) -> Path:
+        for vid, events in sorted(truth["injected"].items()):
+            if [e["scenario"] for e in events] == [scenario]:
+                return runs / f"{vid}_{VENDOR_PERIOD}"
+        raise EvalError(f"no vendor with only the {scenario} problem was generated")
+
+    if name == "vendor_source_defect":
+        artifacts = first_vendor("source_defect")
+        description = "One vendor sent a few wrong values. Mapping and contract are fine."
+        cause, expect_fix = "source_defect", "none"
+    elif name == "vendor_column_renamed":
+        artifacts = first_vendor("column_renamed")
+        description = "One vendor renamed Agent NPN to Producer NPN without notice."
+        cause, expect_fix = "vendor_schema_drift", "required"
+    elif name == "vendor_date_format":
+        artifacts = first_vendor("date_format_changed")
+        description = "One Excel vendor switched from day-first to month-first dates."
+        cause, expect_fix = "vendor_mapping_out_of_date", "required"
+    elif name == "vendor_new_product_line":
+        rule = rules.get("commission_statement.product_line.allowed_values")
+        if rule is None or rule["signal"] != "widespread":
+            raise EvalError("the new product line did not show up as a widespread rule")
+        artifacts = build_group_incident(runs, rule, correlation)
+        description = "Many vendors started sending the announced VISION product line."
+        cause, expect_fix = "contract_out_of_date", "required"
+    else:
+        rule = rules.get("commission_statement.check.commission_matches_rate")
+        if rule is None or rule["signal"] != "template_wide":
+            raise EvalError("the percent regression did not show up as a template-wide rule")
+        artifacts = build_group_incident(runs, rule, correlation)
+        description = "A refactor divides percent rates by 1000, breaking every csv_legacy_us vendor."
+        cause, expect_fix = "code_regression", "required"
+
+    return Scenario(
+        name=name,
+        description=description,
+        expected_root_cause=cause,
+        expect_fix=expect_fix,
+        repo=repo,
+        batch=landing,
+        artifacts=artifacts,
+        suspect_commit=suspect,
+        kind="vendor",
+    )
+
+
 def build_scenario(name: str, workdir: Path, contract_path: Path | None = None) -> Scenario:
     """Create the repository, batch file and run artifacts for one scenario."""
     if name not in SCENARIO_NAMES:
         raise EvalError(f"unknown scenario {name!r}. Choose from {', '.join(SCENARIO_NAMES)}.")
+    if name in VENDOR_SCENARIOS:
+        return build_vendor_scenario(name, Path(workdir))
     workdir = Path(workdir)
     repo = workdir / "repo"
     batches = workdir / "batches"
@@ -360,7 +515,8 @@ def run_trial(
     shutil.copytree(scenario.repo, repo)
     summary = json.loads((scenario.artifacts / "summary.json").read_text(encoding="utf-8"))
     violations = json.loads((scenario.artifacts / "violations.json").read_text(encoding="utf-8"))
-    contract: Contract = load_contract(repo / "contracts" / "orders.yaml")
+    contract_file = "commission_statement.yaml" if scenario.kind == "vendor" else "orders.yaml"
+    contract: Contract = load_contract(repo / "contracts" / contract_file)
     brief = build_brief(summary, mask_violations(violations, contract))
 
     started = time.monotonic()
@@ -389,7 +545,17 @@ def run_trial(
                 if not problems:
                     apply_fix(fix, repo)
                     tests_ok = gate(repo)
-                    fixes_batch = batch_passes(repo, scenario.batch)
+                    if scenario.kind == "vendor":
+                        from contractsentinel.agent.investigate import verify_vendor_fix
+
+                        try:
+                            fixes_batch, note = verify_vendor_fix(repo, summary, violations, contract.name)
+                        except Exception as exc:  # noqa: BLE001 - a broken fix is a failed check
+                            fixes_batch, note = False, f"recheck failed: {exc}"
+                        if not fixes_batch:
+                            notes.append(note[:200])
+                    else:
+                        fixes_batch = batch_passes(repo, scenario.batch)
                 checks["fix_tests_pass"] = tests_ok
                 checks["fix_fixes_batch"] = fixes_batch
                 if problems:
@@ -425,6 +591,9 @@ def run_eval(
     progress: Callable[[str], None] | None = None,
 ) -> list[TrialResult]:
     names = scenarios or list(SCENARIO_NAMES)
+    unknown = [n for n in names if n not in SCENARIO_NAMES]
+    if unknown:
+        raise EvalError(f"unknown scenario(s) {unknown}. Choose from {', '.join(SCENARIO_NAMES)}.")
     results: list[TrialResult] = []
     with tempfile.TemporaryDirectory() as tmp:
         built = {n: build_scenario(n, Path(tmp) / "scenarios" / n) for n in names}
