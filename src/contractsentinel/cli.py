@@ -61,6 +61,41 @@ def _build_parser() -> argparse.ArgumentParser:
     inv.add_argument("--no-llm", action="store_true", help="Deterministic report only.")
     inv.add_argument("--dry-run", action="store_true", help="Print the report; change nothing.")
 
+    gen = sub.add_parser(
+        "generate-vendors",
+        help="Generate synthetic vendors: registry, agent roster and one statement file per vendor.",
+    )
+    gen.add_argument("--vendors", type=int, default=1000, help="Number of registered vendors.")
+    gen.add_argument("--period", default="2026-11", help="Statement period, YYYY-MM.")
+    gen.add_argument("--landing", default="data/landing", help="Landing folder for vendor files.")
+    gen.add_argument("--templates", default="vendors/templates")
+    gen.add_argument("--registry", default="vendors/registry.csv")
+    gen.add_argument("--roster", default="contracts/reference/agent_roster.csv")
+    gen.add_argument("--seed", type=int, default=7)
+    gen.add_argument("--clean", action="store_true", help="Do not inject any problems.")
+
+    rv = sub.add_parser(
+        "run-vendors",
+        help="Validate every vendor file for a period against the canonical contract.",
+        description="Reads landing/<period>/<vendor_id>.<ext>, maps each file with its vendor's "
+        "template, validates it, and isolates bad batches per vendor. Exit code 1 when any vendor "
+        "needs an investigation.",
+    )
+    rv.add_argument("--landing", default="data/landing")
+    rv.add_argument("--period", default="2026-11")
+    rv.add_argument("--contract", default="contracts/commission_statement.yaml")
+    rv.add_argument("--templates", default="vendors/templates")
+    rv.add_argument("--registry", default="vendors/registry.csv")
+    rv.add_argument("--artifacts", default="runs/vendors", help="Where to write run artifacts.")
+    rv.add_argument("--warehouse", choices=WAREHOUSES, help="Load results (default: validate only).")
+    rv.add_argument("--db", default="data/warehouse.duckdb", help="DuckDB file path.")
+
+    ob = sub.add_parser("onboard", help="Draft a registry entry for a new vendor from a sample file.")
+    ob.add_argument("sample", help="Path to the vendor's sample file.")
+    ob.add_argument("--vendor-id", required=True)
+    ob.add_argument("--contract", default="contracts/commission_statement.yaml")
+    ob.add_argument("--templates", default="vendors/templates")
+
     ev = sub.add_parser(
         "eval",
         help="Score models on scenarios with known answers.",
@@ -200,6 +235,60 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_generate_vendors(args: argparse.Namespace) -> int:
+    from contractsentinel.vendors.generator import generate
+    from contractsentinel.vendors.templates import load_templates
+
+    truth = generate(
+        load_templates(args.templates),
+        args.landing,
+        args.registry,
+        args.roster,
+        vendors=args.vendors,
+        period=args.period,
+        seed=args.seed,
+        scenarios=not args.clean,
+    )
+    print(f"vendors:     {args.vendors} registered in {args.registry}")
+    print(f"files:       {Path(args.landing) / args.period}")
+    print(f"problems:    {len(truth['injected'])} vendors with injected problems (see _truth_{args.period}.json)")
+    return EXIT_OK
+
+
+def _cmd_run_vendors(args: argparse.Namespace) -> int:
+    from contractsentinel.vendors.pipeline import RUN_DIR, run_vendors
+    from contractsentinel.vendors.registry import load_registry
+    from contractsentinel.vendors.templates import load_templates
+
+    contract = load_contract(args.contract)
+    templates = load_templates(args.templates)
+    vendors = load_registry(args.registry, templates)
+
+    def progress(done: int, total: int) -> None:
+        if done % 100 == 0 or done == total:
+            print(f"  processed {done}/{total} files", flush=True)
+
+    if args.warehouse:
+        with get_adapter(args.warehouse, args.db) as adapter:
+            results, _ = run_vendors(args.landing, args.period, vendors, contract, args.artifacts, adapter, progress)
+    else:
+        results, _ = run_vendors(args.landing, args.period, vendors, contract, args.artifacts, None, progress)
+    print()
+    print((Path(args.artifacts) / RUN_DIR / "summary.md").read_text(encoding="utf-8"), end="")
+    return EXIT_VIOLATIONS if any(r.needs_agent for r in results) else EXIT_OK
+
+
+def _cmd_onboard(args: argparse.Namespace) -> int:
+    import json
+
+    from contractsentinel.vendors.onboarding import draft_mapping
+    from contractsentinel.vendors.templates import load_templates
+
+    draft = draft_mapping(args.sample, args.vendor_id, load_contract(args.contract), load_templates(args.templates))
+    print(json.dumps(draft.to_dict(), indent=2))
+    return EXIT_OK
+
+
 def _cmd_summarize(args: argparse.Namespace) -> int:
     print(render_summary(args.runs), end="")
     return EXIT_OK
@@ -216,6 +305,12 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_investigate(args)
         if args.command == "eval":
             return _cmd_eval(args)
+        if args.command == "generate-vendors":
+            return _cmd_generate_vendors(args)
+        if args.command == "run-vendors":
+            return _cmd_run_vendors(args)
+        if args.command == "onboard":
+            return _cmd_onboard(args)
         return _cmd_run(args)
     except (ContractError, RuntimeError, ValueError, OSError) as exc:  # includes GitHubError
         print(f"error: {exc}", file=sys.stderr)

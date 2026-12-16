@@ -1,0 +1,30 @@
+# Older agency-management exports: spreadsheet-style headers, US dates,
+# and the commission rate written as a percent (5.00 means 5%).
+template:
+  id: csv_legacy_us
+  description: CSV with display headers, MM/DD/YYYY dates, rate as a percent.
+  format: csv
+  reader: {delimiter: ","}
+  columns:
+    statement_id: "Stmt #"
+    statement_period_end: "Period End"
+    carrier_id: "Carrier"
+    agent_npn: "Agent NPN"
+    agent_tax_id: "Agency EIN"
+    policy_id: "Policy No"
+    product_line: "Product"
+    state: "ST"
+    effective_date: "Eff Date"
+    commission_type: "Txn Type"
+    premium_amount: "Premium"
+    commission_rate: "Rate %"
+    commission_amount: "Commission"
+    statement_total: "Stmt Total"
+    payment_date: "Paid On"
+  conversions:
+    statement_period_end: {date_format: "%m/%d/%Y"}
+    effective_date: {date_format: "%m/%d/%Y"}
+    payment_date: {date_format: "%m/%d/%Y"}
+    commission_rate: {unit: percent}
+    commission_type: {case: lower}
+    state: {case: upper}

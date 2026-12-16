@@ -1,0 +1,26 @@
+# Flat JSON list in camelCase with every money field in integer cents.
+template:
+  id: json_cents
+  description: Flat JSON list, camelCase keys, money in cents.
+  format: json
+  reader: {}
+  columns:
+    statement_id: statementId
+    statement_period_end: periodEnd
+    carrier_id: carrierCode
+    agent_npn: producerNpn
+    agent_tax_id: agencyTaxId
+    policy_id: policyNumber
+    product_line: productLine
+    state: stateCode
+    effective_date: effectiveDate
+    commission_type: commissionType
+    premium_amount: premiumCents
+    commission_rate: commissionRate
+    commission_amount: commissionCents
+    statement_total: statementTotalCents
+    payment_date: paymentDate
+  conversions:
+    premium_amount: {unit: cents}
+    commission_amount: {unit: cents}
+    statement_total: {unit: cents}

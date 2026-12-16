@@ -12,7 +12,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from contractsentinel.contract import Contract, FieldSpec
+from pathlib import Path
+
+from contractsentinel.contract import CheckSpec, Contract, FieldSpec
 
 MAX_SAMPLES = 5
 MAX_VALUE_CHARS = 120
@@ -127,6 +129,32 @@ class _Recorder:
         for i in indices:
             self.row_failures.setdefault(i, []).append(rule_id)
 
+    def check_rule(self, check: CheckSpec, description: str, mask: pd.Series) -> None:
+        """Record a multi-field check. Samples show every field the check reads."""
+        mask = mask.astype(bool)
+        if not mask.any():
+            return
+        rule_id = f"{self.contract.name}.check.{check.name}"
+        indices = [int(i) for i in self.df.index[mask]]
+        samples = []
+        for i in indices[:MAX_SAMPLES]:
+            values = {c: _clip(self.df.at[i, c]) for c in check.columns if c in self.df.columns}
+            samples.append({"row_number": i + 2, "value": values})
+        self.violations.append(
+            Violation(
+                rule_id=rule_id,
+                column=check.columns[0],
+                rule=check.name,
+                description=description,
+                severity=ERROR,
+                scope="row",
+                count=len(indices),
+                samples=samples,
+            )
+        )
+        for i in indices:
+            self.row_failures.setdefault(i, []).append(rule_id)
+
     def batch_rule(self, column: str | None, rule: str, description: str, severity: str) -> None:
         target = column if column else "batch"
         self.violations.append(
@@ -211,6 +239,112 @@ def _check_field(rec: _Recorder, spec: FieldSpec, series: pd.Series) -> None:
         )
 
 
+def _clean(contract: Contract, series: pd.Series) -> pd.Series:
+    s = series.astype(str).str.strip()
+    return s.where(~s.isin(contract.null_tokens))
+
+
+def _as_number(contract: Contract, series: pd.Series) -> pd.Series:
+    return pd.to_numeric(_clean(contract, series), errors="coerce").astype("float64")
+
+
+def _as_date(contract: Contract, spec: FieldSpec, series: pd.Series) -> pd.Series:
+    return pd.to_datetime(_clean(contract, series), format=spec.format or "%Y-%m-%d", errors="coerce")
+
+
+_REFERENCE_CACHE: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def load_reference(contract: Contract, path: str, column: str) -> frozenset[str]:
+    full = Path(path)
+    if not full.is_absolute() and contract.base_dir is not None:
+        full = (contract.base_dir / full).resolve()
+    key = (str(full), column)
+    if key not in _REFERENCE_CACHE:
+        if not full.is_file():
+            raise FileNotFoundError(f"reference file not found: {full}")
+        ref = pd.read_csv(full, dtype=str, keep_default_na=False)
+        if column not in ref.columns:
+            raise ValueError(f"reference file {full} has no column {column!r}")
+        _REFERENCE_CACHE[key] = frozenset(ref[column].astype(str).str.strip())
+    return _REFERENCE_CACHE[key]
+
+
+def _run_check(rec: _Recorder, check: CheckSpec) -> None:
+    contract = rec.contract
+    df = rec.df
+    p = check.params
+    if any(c not in df.columns for c in check.columns):
+        return  # the missing_column batch rule already reports this
+
+    if check.type == "unique_together":
+        keys = df[p["columns"]].apply(lambda col: _clean(contract, col))
+        complete = keys.notna().all(axis=1)
+        dupes = complete & keys.duplicated(keep="first")
+        rec.check_rule(check, check.description or f"{' + '.join(p['columns'])} must be unique together", dupes)
+
+    elif check.type == "sign_by_category":
+        amount = _as_number(contract, df[p["amount"]])
+        category = _clean(contract, df[p["category"]])
+        known = amount.notna() & category.notna()
+        negative_expected = category.isin(p["negative_when"])
+        bad = known & ((negative_expected & (amount >= 0)) | (~negative_expected & (amount <= 0)))
+        rec.check_rule(
+            check,
+            check.description
+            or f"{p['amount']} must be negative when {p['category']} is in {p['negative_when']}, positive otherwise",
+            bad,
+        )
+
+    elif check.type == "product_within_tolerance":
+        result = _as_number(contract, df[p["result"]])
+        a = _as_number(contract, df[p["factors"][0]])
+        b = _as_number(contract, df[p["factors"][1]])
+        known = result.notna() & a.notna() & b.notna()
+        lhs = result.abs() if p["compare_absolute"] else result
+        bad = known & ((lhs - a * b).abs() > p["tolerance"] + 1e-9)
+        rec.check_rule(
+            check,
+            check.description or f"{p['result']} must equal {' x '.join(p['factors'])} within {p['tolerance']:g}",
+            bad,
+        )
+
+    elif check.type == "date_order":
+        earlier = _as_date(contract, contract.field(p["earlier"]), df[p["earlier"]])
+        later = _as_date(contract, contract.field(p["later"]), df[p["later"]])
+        bad = earlier.notna() & later.notna() & (earlier > later)
+        rec.check_rule(check, check.description or f"{p['earlier']} must not be after {p['later']}", bad)
+
+    elif check.type == "sum_matches":
+        keys = df[p["group_by"]].apply(lambda col: _clean(contract, col))
+        parts = _as_number(contract, df[p["sum_of"]])
+        total = _as_number(contract, df[p["equals"]])
+        usable = keys.notna().all(axis=1) & parts.notna() & total.notna()
+        if usable.any():
+            frame = keys[usable].copy()
+            frame["_part"] = parts[usable]
+            frame["_total"] = total[usable]
+            grouped = frame.groupby(p["group_by"], dropna=False)
+            line_sum = grouped["_part"].transform("sum")
+            stated = grouped["_total"].transform("first")
+            off = (line_sum - stated).abs() > p["tolerance"] + 1e-9
+            bad = pd.Series(False, index=df.index)
+            bad.loc[off.index] = off
+        else:
+            bad = pd.Series(False, index=df.index)
+        rec.check_rule(
+            check,
+            check.description or f"{p['sum_of']} must add up to {p['equals']} per {', '.join(p['group_by'])}",
+            bad,
+        )
+
+    elif check.type == "in_reference":
+        values = _clean(contract, df[p["field"]])
+        known = load_reference(contract, p["reference"], p["column"])
+        bad = values.notna() & ~values.isin(known)
+        rec.check_rule(check, check.description or f"{p['field']} must exist in {p['reference']}", bad)
+
+
 def validate(
     df: pd.DataFrame,
     contract: Contract,
@@ -252,6 +386,9 @@ def validate(
     for spec in contract.fields:
         if spec.name in df.columns:
             _check_field(rec, spec, df[spec.name])
+
+    for check in contract.checks:
+        _run_check(rec, check)
 
     return ValidationResult(
         batch_id=batch_id,

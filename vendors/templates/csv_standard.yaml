@@ -1,0 +1,22 @@
+# Clean CSV that already uses our field names, ISO dates and dollar amounts.
+template:
+  id: csv_standard
+  description: CSV with canonical column names, ISO dates, amounts in dollars.
+  format: csv
+  reader: {delimiter: ","}
+  columns:
+    statement_id: statement_id
+    statement_period_end: statement_period_end
+    carrier_id: carrier_id
+    agent_npn: agent_npn
+    agent_tax_id: agent_tax_id
+    policy_id: policy_id
+    product_line: product_line
+    state: state
+    effective_date: effective_date
+    commission_type: commission_type
+    premium_amount: premium_amount
+    commission_rate: commission_rate
+    commission_amount: commission_amount
+    statement_total: statement_total
+    payment_date: payment_date

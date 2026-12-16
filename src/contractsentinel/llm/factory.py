@@ -1,6 +1,6 @@
 """Pick an LLM provider from configuration.
 
-To add a provider (Anthropic, Gemini, Ollama native, ...), implement LLMClient
+To add another provider (Gemini, a local Ollama model, ...), implement LLMClient
 and register a factory function here. The agent code does not change.
 """
 

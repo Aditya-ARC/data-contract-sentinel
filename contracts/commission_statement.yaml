@@ -1,0 +1,181 @@
+# Data contract: vendor commission statements -> commissions.statement_lines
+#
+# One canonical contract for every vendor. Vendors never see or sign this file.
+# It is our own definition of what we accept. Each vendor's file is first
+# translated into this shape by its template and mapping (see vendors/), and
+# only then validated here, so the rules live in one place for all vendors.
+#
+# Why each field and rule exists: docs/contract-design.md
+
+contract:
+  name: commission_statement
+  version: 1.0.0
+  owner: compensation-data
+  description: Producer commission statement lines received from distribution vendors.
+
+source:
+  system: vendor_commission_feeds
+  format: mixed
+  null_tokens: ["", "NULL", "null", "N/A"]
+
+destination:
+  schema: commissions
+  table: statement_lines
+  quarantine_table: statement_lines_quarantine
+
+failure_policy:
+  mode: quarantine
+  # Default limit. High-volume vendors get a stricter limit in the vendor registry.
+  max_violation_rate: 0.10
+
+fields:
+  # ---- traceability ---------------------------------------------------------------
+  - name: vendor_id
+    type: string
+    nullable: false
+    pattern: '^V\d{4}$'
+    description: Sending vendor, stamped by the pipeline from the landing folder, for example V0412.
+
+  - name: statement_id
+    type: string
+    nullable: false
+    pattern: '^[A-Z0-9][A-Z0-9-]{3,29}$'
+    description: Vendor statement number. Groups the lines of one statement.
+
+  - name: statement_period_end
+    type: date
+    nullable: false
+    description: Last day of the period the statement covers.
+
+  - name: carrier_id
+    type: string
+    nullable: false
+    pattern: '^CAR\d{2}$'
+    description: Carrier the policy belongs to, for vendors that report on several carriers.
+
+  # ---- who gets paid --------------------------------------------------------------
+  - name: agent_npn
+    type: string
+    nullable: false
+    pattern: '^\d{6,10}$'
+    description: National Producer Number of the writing agent (6 to 10 digits).
+
+  - name: agent_tax_id
+    type: string
+    nullable: true
+    pattern: '^\d{2}-\d{7}$'
+    sensitive: true
+    description: Agency tax ID (EIN format). Masked before anything is shown to the agent.
+
+  # ---- what was sold --------------------------------------------------------------
+  - name: policy_id
+    type: string
+    nullable: false
+    pattern: '^P\d{8}$'
+    description: Policy identifier, for example P00012345.
+
+  - name: product_line
+    type: string
+    nullable: false
+    allowed: [MA, PDP, MEDSUPP, DENTAL]
+    description: Medicare Advantage, Prescription Drug Plan, Medicare Supplement or Dental.
+
+  - name: state
+    type: string
+    nullable: false
+    allowed: [AL, AK, AZ, AR, CA, CO, CT, DE, DC, FL, GA, HI, ID, IL, IN, IA, KS, KY, LA, ME,
+              MD, MA, MI, MN, MS, MO, MT, NE, NV, NH, NJ, NM, NY, NC, ND, OH, OK, OR, PA, RI,
+              SC, SD, TN, TX, UT, VT, VA, WA, WV, WI, WY]
+    description: State where the policy was written. Drives state-level reporting.
+
+  - name: effective_date
+    type: date
+    nullable: false
+    description: Policy effective date.
+
+  # ---- the money ------------------------------------------------------------------
+  - name: commission_type
+    type: string
+    nullable: false
+    allowed: [new, renewal, chargeback]
+    description: New business, renewal, or a chargeback that claws back an earlier payment.
+
+  - name: premium_amount
+    type: decimal
+    scale: 2
+    nullable: false
+    min: 0
+    description: Premium the commission is based on, in USD.
+
+  - name: commission_rate
+    type: decimal
+    scale: 4
+    nullable: false
+    min: 0
+    max: 1
+    description: Commission rate as a fraction of premium, for example 0.0500.
+
+  - name: commission_amount
+    type: decimal
+    scale: 2
+    nullable: false
+    description: Commission paid in USD. Negative for chargebacks.
+
+  - name: statement_total
+    type: decimal
+    scale: 2
+    nullable: false
+    description: Total the vendor states for the whole statement, repeated on every line.
+
+  - name: payment_date
+    type: date
+    nullable: true
+    description: Date the commission was or will be paid. May be empty for pending lines.
+
+checks:
+  - name: line_is_unique
+    type: unique_together
+    columns: [statement_id, policy_id, commission_type]
+    description: A policy appears once per commission type on a statement.
+
+  - name: chargeback_sign
+    type: sign_by_category
+    amount: commission_amount
+    category: commission_type
+    negative_when: [chargeback]
+    description: Chargebacks must be negative and other lines positive.
+
+  - name: commission_matches_rate
+    type: product_within_tolerance
+    result: commission_amount
+    factors: [premium_amount, commission_rate]
+    tolerance: 0.02
+    compare_absolute: true
+    description: Commission must equal premium x rate (to the cent, allowing rounding).
+
+  - name: effective_before_period_end
+    type: date_order
+    earlier: effective_date
+    later: statement_period_end
+    description: A policy cannot earn commission before it is effective.
+
+  - name: paid_after_period_end
+    type: date_order
+    earlier: statement_period_end
+    later: payment_date
+    description: Payment happens after the statement period closes.
+
+  - name: statement_reconciles
+    type: sum_matches
+    group_by: [statement_id]
+    sum_of: commission_amount
+    equals: statement_total
+    tolerance: 0.05
+    description: Lines must add up to the statement total the vendor reports.
+
+  - name: agent_is_appointed
+    type: in_reference
+    field: agent_npn
+    reference: reference/agent_roster.csv
+    column: agent_npn
+    description: Every agent must be on the appointed agent roster.

@@ -1,0 +1,27 @@
+# Workbook statements: two title rows above the header, day-first dates.
+template:
+  id: excel_offset
+  description: Excel workbook, header on row 3, DD/MM/YYYY dates.
+  format: excel
+  reader: {sheet: Statement, header_row: 2}
+  columns:
+    statement_id: Statement Number
+    statement_period_end: Period Ending
+    carrier_id: Carrier Code
+    agent_npn: Producer NPN
+    agent_tax_id: Tax ID
+    policy_id: Policy Number
+    product_line: Line of Business
+    state: State
+    effective_date: Effective
+    commission_type: Type
+    premium_amount: Premium Basis
+    commission_rate: Rate
+    commission_amount: Commission Paid
+    statement_total: Statement Total
+    payment_date: Payment Date
+  conversions:
+    statement_period_end: {date_format: "%d/%m/%Y"}
+    effective_date: {date_format: "%d/%m/%Y"}
+    payment_date: {date_format: "%d/%m/%Y"}
+    commission_type: {case: lower}

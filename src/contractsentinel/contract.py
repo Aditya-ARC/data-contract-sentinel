@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,16 @@ _FIELD_KEYS = {
 }
 
 
+CHECK_TYPES = (
+    "unique_together",
+    "sign_by_category",
+    "product_within_tolerance",
+    "date_order",
+    "sum_matches",
+    "in_reference",
+)
+
+
 class ContractError(ValueError):
     """Raised when a contract file is malformed."""
 
@@ -60,6 +70,32 @@ class FailurePolicy:
 
 
 @dataclass(frozen=True)
+class CheckSpec:
+    """A rule that spans more than one field (or one field and a reference list)."""
+
+    name: str
+    type: str
+    params: dict[str, Any] = field(default_factory=dict)
+    description: str = ""
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Every contract field this check reads, in a stable order."""
+        p = self.params
+        if self.type == "unique_together":
+            return tuple(p["columns"])
+        if self.type == "sign_by_category":
+            return (p["amount"], p["category"])
+        if self.type == "product_within_tolerance":
+            return (p["result"], *p["factors"])
+        if self.type == "date_order":
+            return (p["earlier"], p["later"])
+        if self.type == "sum_matches":
+            return (*p["group_by"], p["sum_of"], p["equals"])
+        return (p["field"],)
+
+
+@dataclass(frozen=True)
 class Contract:
     name: str
     version: str
@@ -72,6 +108,14 @@ class Contract:
     quarantine_table: str
     policy: FailurePolicy
     fields: tuple[FieldSpec, ...]
+    checks: tuple[CheckSpec, ...] = ()
+    base_dir: Path | None = None
+
+    def field(self, name: str) -> FieldSpec:
+        for spec in self.fields:
+            if spec.name == name:
+                return spec
+        raise KeyError(name)
 
     @property
     def field_names(self) -> tuple[str, ...]:
@@ -176,7 +220,97 @@ def _parse_field(item: Any, index: int) -> FieldSpec:
     )
 
 
-def parse_contract(raw: Any) -> Contract:
+def _field_ref(params: dict[str, Any], key: str, where: str, names: set[str]) -> str:
+    value = params.get(key)
+    if not isinstance(value, str) or value not in names:
+        raise ContractError(f"{where}.{key}: {value!r} is not a contract field")
+    return value
+
+
+def _field_list(params: dict[str, Any], key: str, where: str, names: set[str], size: int | None = None) -> list[str]:
+    value = params.get(key)
+    if not isinstance(value, list) or not value:
+        raise ContractError(f"{where}.{key}: must be a non-empty list of field names")
+    if size is not None and len(value) != size:
+        raise ContractError(f"{where}.{key}: must list exactly {size} fields")
+    for item in value:
+        if item not in names:
+            raise ContractError(f"{where}.{key}: {item!r} is not a contract field")
+    return list(value)
+
+
+def _parse_check(item: Any, index: int, fields: tuple[FieldSpec, ...]) -> CheckSpec:
+    where = f"checks[{index}]"
+    if not isinstance(item, dict):
+        raise ContractError(f"{where}: expected a mapping")
+    name = _identifier(_require(item, "name", where), f"{where}.name")
+    ctype = _require(item, "type", where)
+    where = f"checks[{name}]"
+    if ctype not in CHECK_TYPES:
+        raise ContractError(f"{where}: unsupported check type {ctype!r}; use one of {CHECK_TYPES}")
+
+    names = {f.name for f in fields}
+    by_name = {f.name: f for f in fields}
+    params = {k: v for k, v in item.items() if k not in ("name", "type", "description")}
+
+    def numeric(key: str) -> str:
+        ref = _field_ref(params, key, where, names)
+        if by_name[ref].type not in ("integer", "decimal"):
+            raise ContractError(f"{where}.{key}: {ref!r} must be an integer or decimal field")
+        return ref
+
+    if ctype == "unique_together":
+        cols = _field_list(params, "columns", where, names)
+        if len(cols) < 2:
+            raise ContractError(f"{where}.columns: list at least two fields")
+        params = {"columns": cols}
+    elif ctype == "sign_by_category":
+        negative = params.get("negative_when")
+        if not isinstance(negative, list) or not negative:
+            raise ContractError(f"{where}.negative_when: must be a non-empty list of values")
+        params = {
+            "amount": numeric("amount"),
+            "category": _field_ref(params, "category", where, names),
+            "negative_when": [str(v) for v in negative],
+        }
+    elif ctype == "product_within_tolerance":
+        factors = _field_list(params, "factors", where, names, size=2)
+        for ref in factors:
+            if by_name[ref].type not in ("integer", "decimal"):
+                raise ContractError(f"{where}.factors: {ref!r} must be an integer or decimal field")
+        params = {
+            "result": numeric("result"),
+            "factors": factors,
+            "tolerance": _number(params.get("tolerance", 0.01), f"{where}.tolerance"),
+            "compare_absolute": bool(params.get("compare_absolute", False)),
+        }
+    elif ctype == "date_order":
+        refs = [_field_ref(params, k, where, names) for k in ("earlier", "later")]
+        for ref in refs:
+            if by_name[ref].type != "date":
+                raise ContractError(f"{where}: {ref!r} must be a date field")
+        params = {"earlier": refs[0], "later": refs[1]}
+    elif ctype == "sum_matches":
+        params = {
+            "group_by": _field_list(params, "group_by", where, names),
+            "sum_of": numeric("sum_of"),
+            "equals": numeric("equals"),
+            "tolerance": _number(params.get("tolerance", 0.01), f"{where}.tolerance"),
+        }
+    else:  # in_reference
+        ref_field = _field_ref(params, "field", where, names)
+        path = params.get("reference")
+        column = params.get("column", ref_field)
+        if not isinstance(path, str) or not path:
+            raise ContractError(f"{where}.reference: must be a file path")
+        if not isinstance(column, str) or not column:
+            raise ContractError(f"{where}.column: must be a column name")
+        params = {"field": ref_field, "reference": path, "column": column}
+
+    return CheckSpec(name=name, type=ctype, params=params, description=str(item.get("description", "")))
+
+
+def parse_contract(raw: Any, base_dir: str | Path | None = None) -> Contract:
     if not isinstance(raw, dict):
         raise ContractError("contract file must contain a YAML mapping")
 
@@ -204,6 +338,15 @@ def parse_contract(raw: Any) -> Contract:
     if dupes:
         raise ContractError(f"fields: duplicate field names {dupes}")
 
+    checks_raw = raw.get("checks") or []
+    if not isinstance(checks_raw, list):
+        raise ContractError("checks: must be a list")
+    checks = tuple(_parse_check(item, i, fields) for i, item in enumerate(checks_raw))
+    check_names = [c.name for c in checks]
+    dupes = sorted({n for n in check_names if check_names.count(n) > 1})
+    if dupes:
+        raise ContractError(f"checks: duplicate check names {dupes}")
+
     null_tokens = source.get("null_tokens", [""])
     if not isinstance(null_tokens, list):
         raise ContractError("source.null_tokens must be a list")
@@ -222,6 +365,8 @@ def parse_contract(raw: Any) -> Contract:
         ),
         policy=FailurePolicy(mode=mode, max_violation_rate=rate),
         fields=fields,
+        checks=checks,
+        base_dir=Path(base_dir) if base_dir is not None else None,
     )
 
 
@@ -233,4 +378,4 @@ def load_contract(path: str | Path) -> Contract:
         raise ContractError(f"contract file not found: {path}") from exc
     except yaml.YAMLError as exc:
         raise ContractError(f"contract file is not valid YAML: {exc}") from exc
-    return parse_contract(raw)
+    return parse_contract(raw, base_dir=path.parent)

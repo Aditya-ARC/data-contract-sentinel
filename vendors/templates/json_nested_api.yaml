@@ -1,0 +1,24 @@
+# Partner API: records under "statements", agent and policy details nested.
+template:
+  id: json_nested_api
+  description: JSON API payload with nested agent, policy and commission objects.
+  format: json
+  reader: {records_path: statements}
+  columns:
+    statement_id: statement.id
+    statement_period_end: statement.periodEnd
+    carrier_id: policy.carrier
+    agent_npn: agent.npn
+    agent_tax_id: agent.taxId
+    policy_id: policy.id
+    product_line: policy.product
+    state: policy.state
+    effective_date: policy.effectiveDate
+    commission_type: commission.type
+    premium_amount: commission.premium
+    commission_rate: commission.rate
+    commission_amount: commission.amount
+    statement_total: statement.total
+    payment_date: paidOn
+  conversions:
+    commission_type: {case: lower}

@@ -60,15 +60,21 @@ class RunResult:
         return not self.validation.passed
 
 
-def decide(validation: ValidationResult, contract: Contract) -> Decision:
-    """Apply the contract's failure policy. Pure and deterministic."""
+def decide(
+    validation: ValidationResult, contract: Contract, max_violation_rate: float | None = None
+) -> Decision:
+    """Apply the contract's failure policy. Pure and deterministic.
+
+    ``max_violation_rate`` overrides the contract default, for example a stricter
+    limit for a high-volume vendor.
+    """
     if validation.passed:
         return Decision(LOAD_ALL, "No contract violations.")
     if validation.has_batch_level_error:
         return Decision(BLOCK_BATCH, "Batch-level violation (schema or empty batch).")
     if contract.policy.mode == "block_batch":
         return Decision(BLOCK_BATCH, "Policy is block_batch and a rule failed.")
-    limit = contract.policy.max_violation_rate
+    limit = contract.policy.max_violation_rate if max_violation_rate is None else max_violation_rate
     if validation.invalid_rate > limit:
         return Decision(
             BLOCK_BATCH,

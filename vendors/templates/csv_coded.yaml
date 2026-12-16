@@ -1,0 +1,30 @@
+# Mainframe-style extract: semicolons, compact dates, numeric product codes,
+# one-letter transaction codes, lowercase states, and no carrier column
+# (each vendor on this template sets carrier_id as a constant in the registry).
+template:
+  id: csv_coded
+  description: Semicolon CSV with YYYYMMDD dates and coded values.
+  format: csv
+  reader: {delimiter: ";"}
+  columns:
+    statement_id: STMT_NO
+    statement_period_end: PER_END
+    agent_npn: NPN
+    agent_tax_id: TIN
+    policy_id: POL_NO
+    product_line: PROD_CD
+    state: ST_CD
+    effective_date: EFF_DT
+    commission_type: TXN_CD
+    premium_amount: PREM_AMT
+    commission_rate: COMM_RT
+    commission_amount: COMM_AMT
+    statement_total: STMT_TOT
+    payment_date: PAY_DT
+  conversions:
+    statement_period_end: {date_format: "%Y%m%d"}
+    effective_date: {date_format: "%Y%m%d"}
+    payment_date: {date_format: "%Y%m%d"}
+    product_line: {map: {"1": MA, "2": PDP, "3": MEDSUPP, "4": DENTAL}}
+    commission_type: {map: {N: new, R: renewal, C: chargeback}}
+    state: {case: upper}
