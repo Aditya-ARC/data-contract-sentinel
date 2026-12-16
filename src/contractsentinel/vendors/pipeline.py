@@ -493,3 +493,32 @@ def render_run_summary(results: list[VendorRunResult], correlation: dict[str, An
     if correlation["unregistered_vendors"]:
         lines += ["", f"Unregistered vendors needing onboarding: {', '.join(correlation['unregistered_vendors'])}"]
     return "\n".join(lines) + "\n"
+
+
+def recheck(repo_root: str | Path, contract_path: str | Path, vendor_files: dict[str, str]) -> dict[str, list[str]]:
+    """Re-run mapping and validation for some vendors with the repository's current
+    templates, registry, overrides and contract. Returns vendor_id -> error rule ids.
+    Used to prove that a proposed fix actually makes the failing vendors pass."""
+    from contractsentinel.contract import load_contract
+    from contractsentinel.vendors.registry import load_registry
+    from contractsentinel.vendors.templates import load_templates
+
+    root = Path(repo_root)
+    contract = load_contract(contract_path)
+    vendors = load_registry(root / "vendors" / "registry.csv", load_templates(root / "vendors" / "templates"))
+    out: dict[str, list[str]] = {}
+    for vid, source in vendor_files.items():
+        vendor = vendors.get(vid)
+        if vendor is None:
+            out[vid] = [f"{contract.name}.vendor.unregistered_vendor"]
+            continue
+        try:
+            source_frame = read_bytes(Path(source).read_bytes(), vendor.template)
+        except ReaderError:
+            out[vid] = [f"{contract.name}.vendor.unreadable"]
+            continue
+        mapped = map_batch(source_frame, vendor)
+        validation = validate(mapped.canonical, contract, f"{vid}_recheck", raw_df=mapped.renamed)
+        _vendor_checks(validation, mapped, vendor, contract)
+        out[vid] = sorted({v.rule_id for v in validation.error_violations})
+    return out

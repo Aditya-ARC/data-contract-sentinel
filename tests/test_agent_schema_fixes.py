@@ -123,11 +123,17 @@ def test_contract_edits_need_the_contract_out_of_date_root_cause(incident_env):
     assert validate_fix(fix_of(edit), "contract_out_of_date", incident_env.repo) == []
 
 
-def test_new_files_only_under_tests(incident_env):
+def test_new_files_only_under_tests_or_vendor_overrides(incident_env):
     ok = validate_fix(fix_of(Edit("tests/test_new.py", "", "x = 1\n")), "code_regression", incident_env.repo)
     assert ok == []
     bad = validate_fix(fix_of(Edit("src/demo/new.py", "", "x = 1\n")), "code_regression", incident_env.repo)
-    assert "only new files under tests/" in bad[0]
+    assert "new files may only be created under" in bad[0]
+    override = Edit("vendors/overrides/V0412.yaml", "", "columns:\n  agent_npn: Producer NPN\n")
+    assert validate_fix(fix_of(override), "vendor_schema_drift", incident_env.repo) == []
+    wrong_cause = validate_fix(fix_of(override), "source_defect", incident_env.repo)
+    assert any("vendor overrides may only change" in p for p in wrong_cause)
+    template = Edit("vendors/templates/csv_standard.yaml", "a", "b")
+    assert any("outside the allowed paths" in p for p in validate_fix(fix_of(template), "vendor_schema_drift", incident_env.repo))
     exists = validate_fix(fix_of(Edit("tests/test_demo.py", "", "x")), "code_regression", incident_env.repo)
     assert "already exists" in exists[0]
 

@@ -55,8 +55,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     inv.add_argument("--runs", default="runs", help="Directory containing run artifacts.")
     inv.add_argument("--batch", help="Only investigate this batch id.")
-    inv.add_argument("--contract", default="contracts/orders.yaml")
+    inv.add_argument(
+        "--contract",
+        help="Contract file (default: contracts/commission_statement.yaml for multi-vendor runs, "
+        "otherwise contracts/orders.yaml).",
+    )
     inv.add_argument("--repo-root", default=".", help="Repository checkout the agent may read.")
+    inv.add_argument("--max-incidents", type=int, default=25, help="Cap on per-vendor investigations per run.")
     inv.add_argument("--provider", help="LLM provider (default: LLM_PROVIDER or openai).")
     inv.add_argument("--no-llm", action="store_true", help="Deterministic report only.")
     inv.add_argument("--dry-run", action="store_true", help="Print the report; change nothing.")
@@ -157,10 +162,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_investigate(args: argparse.Namespace) -> int:
     from contractsentinel.agent.github import GitHubClient
-    from contractsentinel.agent.investigate import InvestigationSettings, investigate_runs
+    from contractsentinel.agent.investigate import (
+        InvestigationSettings,
+        investigate_runs,
+        investigate_vendor_run,
+    )
     from contractsentinel.llm import LLMConfigError, get_llm_client
 
-    contract = load_contract(args.contract)
+    multi_vendor = (Path(args.runs) / "_run" / "correlation.json").is_file()
+    default_contract = "contracts/commission_statement.yaml" if multi_vendor else "contracts/orders.yaml"
+    contract = load_contract(args.contract or default_contract)
 
     llm = None
     if not args.no_llm:
@@ -189,7 +200,12 @@ def _cmd_investigate(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         run_url=run_url,
     )
-    results = investigate_runs(args.runs, settings, llm, gh, only_batch=args.batch)
+    if multi_vendor:
+        results = investigate_vendor_run(
+            args.runs, settings, llm, gh, only_batch=args.batch, max_incidents=args.max_incidents
+        )
+    else:
+        results = investigate_runs(args.runs, settings, llm, gh, only_batch=args.batch)
     if not results:
         print("No run artifacts found to investigate.")
         return EXIT_OK

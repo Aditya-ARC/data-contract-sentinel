@@ -11,10 +11,12 @@ The agent never merges. A human reviews every PR and every Issue.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -47,6 +49,51 @@ PULL_REQUEST = "pull_request"
 DRY_RUN = "dry_run"
 
 
+def recheck_in_repo(root: Path, contract_name: str, members: dict[str, str]) -> dict[str, list[str]]:
+    """Run the repository's own code (as changed by the fix) on the incident's vendor files."""
+    code = (
+        "import json, sys; from contractsentinel.vendors.pipeline import recheck; "
+        "print(json.dumps(recheck(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]))))"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(root / "src"), env.get("PYTHONPATH", "")]).strip(os.pathsep)
+    files = {vid: str(Path(src).resolve()) for vid, src in members.items()}
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(root), str(root / "contracts" / f"{contract_name}.yaml"), json.dumps(files)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS * 5,
+    )
+    if result.returncode != 0:
+        raise GitFailure(f"recheck failed: {result.stderr.strip()[-300:]}")
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def incident_members(summary: dict[str, Any], limit: int = 10) -> dict[str, str]:
+    if summary.get("group"):
+        return {m["vendor_id"]: m["source_file"] for m in summary["group"].get("members", [])[:limit]}
+    vendor = summary.get("vendor") or {}
+    if vendor.get("vendor_id"):
+        return {vendor["vendor_id"]: summary.get("source_file", "")}
+    return {}
+
+
+def verify_vendor_fix(
+    root: Path, summary: dict[str, Any], violations: dict[str, Any], contract_name: str
+) -> tuple[bool, str]:
+    """After a fix is applied: the incident's own error rules must be gone for its vendors."""
+    members = {vid: src for vid, src in incident_members(summary).items() if src and Path(src).is_file()}
+    if not members:
+        return True, "No vendor source files were available to re-check."
+    if summary.get("group"):
+        targets = {summary["group"]["rule_id"]}
+    else:
+        targets = {v["rule_id"] for v in violations.get("violations", []) if v.get("severity") == "error"}
+    remaining = {vid: sorted(set(rules) & targets) for vid, rules in recheck_in_repo(root, contract_name, members).items()}
+    still = {vid: rules for vid, rules in remaining.items() if rules}
+    if still:
+        return False, f"After the fix, these vendors still fail the incident's rules: {still}"
+    return True, f"Re-ran {len(members)} vendor file(s) with the fix: the incident's rules now pass."
+
+
 @dataclass
 class InvestigationSettings:
     repo_root: Path
@@ -55,6 +102,7 @@ class InvestigationSettings:
     run_url: str | None = None
     agent_config: AgentConfig = field(default_factory=AgentConfig)
     test_runner: Callable[[Path], tuple[bool, str]] = run_tests
+    vendor_verifier: Callable[[Path, dict[str, Any], dict[str, Any], str], tuple[bool, str]] = verify_vendor_fix
 
 
 @dataclass
@@ -101,7 +149,28 @@ def _slug(text: str) -> str:
 def build_brief(summary: dict[str, Any], violations_doc: dict[str, Any]) -> str:
     counts = summary["counts"]
     decision = summary["decision"]
-    lines = [
+    lines = []
+    vendor = summary.get("vendor")
+    if vendor:
+        drift = vendor.get("drift") or {}
+        lines += [
+            f"Vendor: {vendor.get('vendor_id')} (template {vendor.get('template_id')}, tier {vendor.get('tier')}, "
+            f"registered: {vendor.get('registered')})",
+        ]
+        if drift.get("detected"):
+            lines.append(
+                f"Source column drift: missing {drift.get('missing_columns')}, unexpected {drift.get('unexpected_columns')}"
+            )
+        if vendor.get("conversion_failures"):
+            lines.append(f"Values that could not be converted, by field: {vendor['conversion_failures']}")
+    group = summary.get("group")
+    if group:
+        lines += [
+            f"Cross-vendor incident: rule {group['rule_id']} failed at {group['vendors_failing']} vendors "
+            f"({group['signal']}), templates {group.get('templates')}.",
+            "Samples below come from a few of those vendors.",
+        ]
+    lines += [
         f"Batch: {summary['batch_id']}",
         f"Status: {summary['status']} ({decision['action']}: {decision['reason']})",
         f"Rows: {counts['rows_total']} total, {counts['rows_loaded']} loaded, "
@@ -116,7 +185,12 @@ def build_brief(summary: dict[str, Any], violations_doc: dict[str, Any]) -> str:
 
 
 def _attempt_fix(
-    settings: InvestigationSettings, analysis: Analysis, batch_id: str, fp: str
+    settings: InvestigationSettings,
+    analysis: Analysis,
+    batch_id: str,
+    fp: str,
+    summary: dict[str, Any] | None = None,
+    violations: dict[str, Any] | None = None,
 ) -> FixAttempt:
     """Apply the fix on a throwaway branch, run the tests, and push only if they pass."""
     root = settings.repo_root
@@ -147,6 +221,11 @@ def _attempt_fix(
                     f"Test output (tail): `{output[-300:].replace('`', chr(39))}`",
                 ],
             )
+        verify_note = None
+        if summary is not None and (summary.get("vendor") or summary.get("group")):
+            ok, verify_note = settings.vendor_verifier(root, summary, violations or {}, settings.contract.name)
+            if not ok:
+                return FixAttempt(False, ["The proposed fix passed the tests but did not fix the vendor data.", verify_note])
         _git(root, "add", "--", *changed)
         _git(
             root,
@@ -158,7 +237,7 @@ def _attempt_fix(
         )
         _git(root, "push", "-q", "origin", f"{branch}:{branch}")
         pushed = True
-        return FixAttempt(True, [], branch=branch, changed=changed)
+        return FixAttempt(True, [verify_note] if verify_note else [], branch=branch, changed=changed)
     except (FixError, GitFailure) as exc:
         return FixAttempt(False, [f"Fix not applied: {exc}"])
     finally:
@@ -221,7 +300,7 @@ def investigate_batch(
         elif gh is None:
             notes.append("No GitHub client configured, so the fix was not attempted.")
         else:
-            attempt = _attempt_fix(settings, analysis, batch_id, fp)
+            attempt = _attempt_fix(settings, analysis, batch_id, fp, summary, violations)
             notes.extend(attempt.notes)
 
     title = incident_title(summary)
@@ -275,6 +354,161 @@ def investigate_runs(
     for summary_path in sorted(Path(runs_dir).glob("*/summary.json")):
         batch_dir = summary_path.parent
         if only_batch and batch_dir.name != only_batch:
+            continue
+        results.append(investigate_batch(batch_dir, settings, llm, gh))
+    return results
+
+
+# ---- multi-vendor runs ----------------------------------------------------------------------
+
+GROUP_SIGNALS = ("widespread", "template_wide")
+MAX_GROUP_SAMPLE_VENDORS = 3
+
+
+def build_group_incident(runs_dir: Path, rule: dict[str, Any], correlation: dict[str, Any]) -> Path:
+    """Write summary.json and violations.json for one rule that failed at many vendors,
+    so it is investigated once instead of once per vendor."""
+    slug = _slug(rule["rule_id"].split(".", 1)[-1])
+    out = runs_dir / "_run" / "groups" / slug
+    out.mkdir(parents=True, exist_ok=True)
+    members, samples, total_rows, total_bad = [], [], 0, 0
+    contract_info = None
+    for vid in rule["vendor_ids"]:
+        vdir = next(iter(sorted(runs_dir.glob(f"{vid}_*"))), None)
+        if vdir is None:
+            continue
+        summary = json.loads((vdir / "summary.json").read_text(encoding="utf-8"))
+        violations = json.loads((vdir / "violations.json").read_text(encoding="utf-8"))
+        contract_info = summary["contract"]
+        members.append({"vendor_id": vid, "source_file": summary["source_file"],
+                        "template_id": summary["vendor"]["template_id"]})
+        total_rows += summary["counts"]["rows_total"]
+        for v in violations["violations"]:
+            if v["rule_id"] == rule["rule_id"]:
+                total_bad += v["count"]
+                if len(samples) < MAX_GROUP_SAMPLE_VENDORS * 3:
+                    for s in v.get("samples", [])[:3]:
+                        samples.append({**s, "vendor_id": vid})
+                description = v["description"]
+                column = v["column"]
+                rule_name = v["rule"]
+    group = {**rule, "members": members, "period": correlation.get("period")}
+    summary = {
+        "batch_id": f"group-{slug}",
+        "status": "blocked_or_quarantined_at_many_vendors",
+        "source_file": f"{len(members)} vendor files",
+        "source_sha256": hashlib.sha1(json.dumps(rule["vendor_ids"]).encode()).hexdigest(),
+        "contract": contract_info or {"name": "", "version": ""},
+        "decision": {"action": "per_vendor", "reason": "Each vendor was quarantined or blocked on its own."},
+        "needs_agent": True,
+        "counts": {"rows_total": total_rows, "rows_loaded": 0, "rows_quarantined": total_bad, "rows_invalid": total_bad},
+        "group": group,
+    }
+    violations_doc = {
+        "batch_id": summary["batch_id"],
+        "contract": summary["contract"],
+        "total_rows": total_rows,
+        "invalid_rows": total_bad,
+        "passed": False,
+        "violations": [{
+            "rule_id": rule["rule_id"], "column": column, "rule": rule_name, "description": description,
+            "severity": "error", "scope": "row", "count": total_bad, "samples": samples,
+        }],
+    }
+    (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (out / "violations.json").write_text(json.dumps(violations_doc, indent=2), encoding="utf-8")
+    return out
+
+
+def onboarding_incident(
+    batch_dir: Path, settings: InvestigationSettings, gh: Any | None
+) -> IncidentResult:
+    """A file from a vendor we do not know: draft its registry entry deterministically."""
+    from contractsentinel.vendors.onboarding import draft_mapping
+    from contractsentinel.vendors.templates import load_templates
+
+    summary = json.loads((batch_dir / "summary.json").read_text(encoding="utf-8"))
+    vid = summary["vendor"]["vendor_id"]
+    title = f"New vendor needs onboarding: {vid}"
+    marker = incident_marker(summary["batch_id"], "onboarding")
+    lines = [f"# {title}", "", f"A file arrived from `{vid}`, which is not in `vendors/registry.csv`.",
+             "Nothing from it was loaded. Below is a drafted registry entry for review.", ""]
+    try:
+        templates = load_templates(settings.repo_root / "vendors" / "templates")
+        draft = draft_mapping(summary["source_file"], vid, settings.contract, templates).to_dict()
+        lines += [f"Closest template: `{draft['template_id']}` ({draft['format']}).", "",
+                  "| Field | Source column | Confidence | Conversion | Review |", "|---|---|---|---|---|"]
+        for f in draft["fields"]:
+            lines.append(f"| `{f['field']}` | {f['column'] or '(none)'} | {f['confidence']} | "
+                         f"{f['conversion'] or ''} | {'yes' if f['needs_review'] else ''} |")
+        if draft["unmapped_fields"]:
+            lines += ["", f"No source column found for: {', '.join(draft['unmapped_fields'])}. "
+                      "Set these as constants or ask the vendor."]
+        row = draft["registry_row"]
+        lines += ["", "Draft registry row (set tier, owner and typical_rows before adding):", "", "```csv",
+                  ",".join(row), ",".join(f'"{v}"' if "," in v or '"' in v else v for v in
+                                          (x.replace('"', '""') for x in row.values())), "```"]
+    except Exception as exc:  # noqa: BLE001 - the issue is still useful without a draft
+        lines += [f"A mapping could not be drafted automatically: {exc}"]
+    lines += ["", "---", "_The draft is generated deterministically from the sample file. A person reviews it "
+              "before the vendor is added._", "", marker]
+    body = "\n".join(lines) + "\n"
+    if settings.dry_run or gh is None:
+        return IncidentResult(summary["batch_id"], DRY_RUN, title, body)
+    existing = gh.find_open_incident(marker, INCIDENT_LABEL)
+    if existing:
+        return IncidentResult(summary["batch_id"], DUPLICATE, url=existing.get("html_url"))
+    issue = gh.create_issue(title, body, [INCIDENT_LABEL, "new-vendor"])
+    return IncidentResult(summary["batch_id"], ISSUE, title, body, issue.get("html_url"))
+
+
+def investigate_vendor_run(
+    runs_dir: str | Path,
+    settings: InvestigationSettings,
+    llm: LLMClient | None,
+    gh: Any | None,
+    only_batch: str | None = None,
+    max_incidents: int = 25,
+) -> list[IncidentResult]:
+    """Investigate a multi-vendor run: one incident per cross-vendor rule, then the
+    remaining vendors one by one, and an onboarding issue for unknown vendors."""
+    runs_dir = Path(runs_dir)
+    correlation = json.loads((runs_dir / "_run" / "correlation.json").read_text(encoding="utf-8"))
+    results: list[IncidentResult] = []
+
+    grouped_rules = {r["rule_id"] for r in correlation["rules"] if r["signal"] in GROUP_SIGNALS}
+    for rule in correlation["rules"]:
+        if rule["rule_id"] not in grouped_rules:
+            continue
+        group_dir = build_group_incident(runs_dir, rule, correlation)
+        if only_batch and group_dir.name != only_batch and f"group-{group_dir.name}" != only_batch:
+            continue
+        results.append(investigate_batch(group_dir, settings, llm, gh))
+
+    vendor_dirs = []
+    for summary_path in sorted(runs_dir.glob("*/summary.json")):
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        if not summary.get("needs_agent") or "vendor" not in summary:
+            continue
+        if only_batch and summary_path.parent.name != only_batch:
+            continue
+        vendor_dirs.append((summary, summary_path.parent))
+    # Blocked vendors first: they lost a whole batch.
+    vendor_dirs.sort(key=lambda item: (item[0]["status"] != "blocked", item[0]["batch_id"]))
+
+    for summary, batch_dir in vendor_dirs:
+        batch_id = summary["batch_id"]
+        if summary["status"] == "unregistered_vendor":
+            results.append(onboarding_incident(batch_dir, settings, gh))
+            continue
+        violations = json.loads((batch_dir / "violations.json").read_text(encoding="utf-8"))
+        errors = {v["rule_id"] for v in violations["violations"] if v["severity"] == "error"}
+        if errors and errors <= grouped_rules:
+            results.append(IncidentResult(batch_id, SKIPPED, notes=["Covered by a cross-vendor incident."]))
+            continue
+        llm_calls = sum(r.action not in (SKIPPED, DUPLICATE) for r in results)
+        if llm_calls >= max_incidents:
+            results.append(IncidentResult(batch_id, SKIPPED, notes=[f"Incident limit of {max_incidents} reached for this run."]))
             continue
         results.append(investigate_batch(batch_dir, settings, llm, gh))
     return results

@@ -33,7 +33,20 @@ Rules:
 - Propose a fix only when you are confident it addresses the cause. Source defects need no code fix. Never loosen the contract unless the cause is contract_out_of_date.
 - Fixes are exact search-and-replace edits on files under src/, tests/ or contracts/. The text to replace must appear exactly once in the file. Add a regression test for code fixes. Keep changes minimal.
 - Before proposing a fix, use search_code to find every test and file that mentions the value you will change (an allowed value, a column name, a function). A fix must keep the test suite green, so update tests that pin the old behavior in the same fix.
-- Work efficiently: read larger line ranges instead of many small ones, and do not re-read files. You have a small step budget, and running out without a report is the worst outcome. Finish by calling submit_incident_report exactly once."""
+- Work efficiently: read larger line ranges instead of many small ones, and do not re-read files. You have a small step budget, and running out without a report is the worst outcome. Finish by calling submit_incident_report exactly once.
+
+When the incident is about vendors (the summary has a vendor or group section, and vendor tools are available):
+- Start with get_cross_vendor_impact. One vendor failing a rule points at that vendor; the same rule failing at many vendors across several templates points at our side (code_regression, or contract_out_of_date when the business legitimately changed). Template_wide means every vendor on one template: suspect our mapping code or that template.
+- Then use get_vendor_config and preview_source_file to compare what the template expects with what the vendor actually sent.
+- vendor_schema_drift: the vendor renamed, removed or added source columns. Fix it with that vendor's override file, mapping the canonical field to the new column name.
+- vendor_mapping_out_of_date: the vendor still sends the data but in a new format (date format, units, codes). Fix it with that vendor's override file, setting the conversion.
+- source_defect: the vendor sent wrong values in otherwise valid columns. No fix; the vendor must correct and resend.
+- Vendor fixes go only in vendors/overrides/<vendor_id>.yaml (create it with an empty 'old' if missing). Its keys are columns, conversions and constants, for example:
+  columns:
+    agent_npn: Producer NPN
+  conversions:
+    effective_date: {date_format: "%m/%d/%Y"}
+  Never edit vendors/templates/ or vendors/registry.csv: a template change affects every vendor that uses it."""
 
 
 @dataclass

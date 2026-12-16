@@ -40,6 +40,9 @@ def incident_marker(batch_id: str, fp: str) -> str:
 
 
 def incident_title(summary: dict[str, Any]) -> str:
+    group = summary.get("group")
+    if group:
+        return f"Cross-vendor incident: {group['rule_id']} at {group['vendors_failing']} vendors"
     return f"Data contract incident: {summary['batch_id']} ({summary['status']})"
 
 
@@ -118,6 +121,23 @@ def render_body(
         f"| Contract | {summary['contract']['name']} {summary['contract']['version']} |",
         f"| Source file | {_code(summary.get('source_file', ''))} (sha256 `{sha}`) |",
     ]
+    vendor = summary.get("vendor")
+    if vendor:
+        drift = vendor.get("drift") or {}
+        lines.append(
+            f"| Vendor | {vendor.get('vendor_id')} (template {vendor.get('template_id') or 'none'}, "
+            f"tier {vendor.get('tier') or 'n/a'}, owner {vendor.get('owner') or 'n/a'}) |"
+        )
+        if drift.get("detected"):
+            lines.append(
+                f"| Column drift | missing {drift.get('missing_columns')}, unexpected {drift.get('unexpected_columns')} |"
+            )
+    group = summary.get("group")
+    if group:
+        templates = ", ".join(f"{k} ({v})" for k, v in group.get("templates", {}).items())
+        shown = ", ".join(m["vendor_id"] for m in group.get("members", [])[:15])
+        lines.append(f"| Signal | {group['signal']}: {group['vendors_failing']} vendors across {templates} |")
+        lines.append(f"| Vendors | {shown}{' ...' if group['vendors_failing'] > 15 else ''} |")
     if run_url:
         lines.append(f"| Workflow run | {run_url} |")
 

@@ -18,8 +18,12 @@ ROOT_CAUSES = (
     "code_regression",
     "contract_out_of_date",
     "schema_drift",
+    "vendor_schema_drift",
+    "vendor_mapping_out_of_date",
+    "new_vendor",
     "unknown",
 )
+VENDOR_ROOT_CAUSES = ("vendor_schema_drift", "vendor_mapping_out_of_date", "new_vendor")
 CONFIDENCE_LEVELS = ("low", "medium", "high")
 
 MAX_SUMMARY_CHARS = 1500

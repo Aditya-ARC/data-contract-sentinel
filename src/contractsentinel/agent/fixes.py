@@ -10,9 +10,13 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from contractsentinel.agent.schema import ProposedFix
+from contractsentinel.agent.schema import VENDOR_ROOT_CAUSES, ProposedFix
 
-ALLOWED_FIX_PREFIXES = ("src/", "tests/", "contracts/")
+# vendors/overrides/ holds one small file per vendor. Shared templates and the
+# registry itself are never edited by the agent: a template change affects every
+# vendor on it and belongs to a person.
+ALLOWED_FIX_PREFIXES = ("src/", "tests/", "contracts/", "vendors/overrides/")
+NEW_FILE_PREFIXES = ("tests/", "vendors/overrides/")
 MAX_FIX_CHARS = 20000
 TEST_TIMEOUT_SECONDS = 600
 
@@ -23,6 +27,10 @@ class FixError(Exception):
 
 def touches_contract(fix: ProposedFix) -> bool:
     return any(e.path.startswith("contracts/") for e in fix.edits)
+
+
+def touches_vendor_overrides(fix: ProposedFix) -> bool:
+    return any(e.path.startswith("vendors/overrides/") for e in fix.edits)
 
 
 def validate_fix(fix: ProposedFix, root_cause: str, repo_root: str | Path) -> list[str]:
@@ -47,10 +55,17 @@ def validate_fix(fix: ProposedFix, root_cause: str, repo_root: str | Path) -> li
             problems.append(
                 f"{edit.path}: contract changes are only allowed when root_cause is contract_out_of_date"
             )
+        if edit.path.startswith("vendors/overrides/"):
+            if root_cause not in VENDOR_ROOT_CAUSES:
+                problems.append(
+                    f"{edit.path}: vendor overrides may only change when root_cause is one of {list(VENDOR_ROOT_CAUSES)}"
+                )
+            if not edit.path.endswith(".yaml"):
+                problems.append(f"{edit.path}: vendor override files must be .yaml")
 
         if edit.old == "":
-            if not edit.path.startswith("tests/"):
-                problems.append(f"{edit.path}: only new files under tests/ may be created")
+            if not edit.path.startswith(NEW_FILE_PREFIXES):
+                problems.append(f"{edit.path}: new files may only be created under {list(NEW_FILE_PREFIXES)}")
             elif full.exists():
                 problems.append(f"{edit.path}: already exists, so 'old' text is required")
         elif not full.is_file():
