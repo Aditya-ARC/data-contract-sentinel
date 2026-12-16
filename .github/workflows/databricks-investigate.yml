@@ -1,0 +1,77 @@
+name: Investigate a Databricks run
+
+# Downloads one Databricks run's artifacts and the period's vendor files from the
+# landing volume, then runs the same investigation agent as the GitHub pipeline.
+#
+# Needs repository secrets DATABRICKS_HOST (workspace URL) and DATABRICKS_TOKEN
+# (a personal access token you create in Databricks under Settings > Developer).
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run id printed by notebook 03 (for example 20261211T180000Z)
+        required: true
+      period:
+        description: Statement period (YYYY-MM)
+        required: true
+        default: "2026-11"
+      catalog:
+        description: Unity Catalog catalog
+        required: true
+        default: workspace
+      max_incidents:
+        description: Cap on per-vendor investigations
+        required: true
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  investigate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 50
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - uses: databricks/setup-cli@main
+
+      - name: Download run artifacts and vendor files
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          PERIOD: ${{ inputs.period }}
+          CATALOG: ${{ inputs.catalog }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "::error::bad run_id"; exit 2; }
+          [[ "$PERIOD" =~ ^[0-9]{4}-[0-9]{2}$ ]] || { echo "::error::bad period"; exit 2; }
+          [[ "$CATALOG" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "::error::bad catalog"; exit 2; }
+          base="dbfs:/Volumes/$CATALOG/landing/vendor_files"
+          databricks fs cp -r "$base/_artifacts/$RUN_ID" runs/vendors
+          databricks fs cp -r "$base/$PERIOD" "data/landing/$PERIOD"
+
+      - name: Investigate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          MAX_INCIDENTS: ${{ inputs.max_incidents }}
+        run: contractsentinel investigate --runs runs/vendors --max-incidents "$MAX_INCIDENTS"

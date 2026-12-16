@@ -1,0 +1,111 @@
+name: Vendor pipeline
+
+# Runs the multi-vendor pipeline on GitHub Actions (no Databricks needed):
+# generates synthetic vendor files, validates every vendor against the canonical
+# contract, and hands any incidents to the investigation agent.
+#
+# The same code runs on Databricks for scale; see docs/databricks.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vendors:
+        description: Number of vendors to generate
+        required: true
+        default: "1000"
+      period:
+        description: Statement period (YYYY-MM)
+        required: true
+        default: "2026-11"
+      max_incidents:
+        description: Cap on per-vendor investigations
+        required: true
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    outputs:
+      violations: ${{ steps.run.outputs.violations }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e .
+
+      - name: Generate vendor files
+        env:
+          VENDORS: ${{ inputs.vendors }}
+          PERIOD: ${{ inputs.period }}
+        run: contractsentinel generate-vendors --vendors "$VENDORS" --period "$PERIOD" --landing data/landing
+
+      - name: Run vendor pipeline
+        id: run
+        env:
+          PERIOD: ${{ inputs.period }}
+        run: |
+          set +e
+          contractsentinel run-vendors --period "$PERIOD" --landing data/landing --artifacts runs/vendors
+          code=$?
+          if [ "$code" -eq 1 ]; then
+            echo "violations=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+          cat runs/vendors/_run/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload run artifacts and vendor files
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vendor-run-${{ github.run_id }}
+          path: |
+            runs/vendors/
+            data/landing/
+          if-no-files-found: ignore
+
+  agent:
+    needs: pipeline
+    if: needs.pipeline.outputs.violations == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 50
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: pip install -e ".[dev]"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: vendor-run-${{ github.run_id }}
+          path: .
+
+      - name: Investigate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          MAX_INCIDENTS: ${{ inputs.max_incidents }}
+        run: contractsentinel investigate --runs runs/vendors --max-incidents "$MAX_INCIDENTS"

@@ -234,21 +234,17 @@ def _unregistered(path: Path, vendor_id: str, period: str, artifacts_root: Path,
     return result
 
 
-def _write_vendor_artifacts(
-    result: VendorRunResult, contract: Contract, root: Path, data: bytes, run_id: str
-) -> None:
-    out = root / result.batch_id
-    out.mkdir(parents=True, exist_ok=True)
-    result.artifacts_dir = out
+def build_summary(result: VendorRunResult, contract: Contract, sha256: str, run_id: str) -> dict[str, Any]:
+    """The summary.json document for one vendor batch (also stored by the Databricks job)."""
     v = result.validation
     vendor = result.vendor
-    summary: dict[str, Any] = {
+    return {
         "batch_id": result.batch_id,
         "run_id": run_id,
         "run_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "period": result.period,
         "source_file": result.source_file,
-        "source_sha256": hashlib.sha256(data).hexdigest(),
+        "source_sha256": sha256,
         "contract": {"name": contract.name, "version": contract.version},
         "warehouse": None,
         "dry_run": False,
@@ -275,31 +271,46 @@ def _write_vendor_artifacts(
             "notes": result.notes,
         },
     }
+
+
+def build_violations(result: VendorRunResult, contract: Contract) -> dict[str, Any]:
+    """The violations.json document for one vendor batch."""
+    if result.validation is not None:
+        return result.validation.to_dict()
+    return {
+        "batch_id": result.batch_id,
+        "contract": {"name": contract.name, "version": contract.version},
+        "total_rows": 0,
+        "invalid_rows": 0,
+        "passed": False,
+        "violations": [
+            {
+                "rule_id": f"{contract.name}.vendor.{result.status}",
+                "column": None,
+                "rule": result.status,
+                "description": result.decision.reason,
+                "severity": ERROR,
+                "scope": "batch",
+                "count": 0,
+                "samples": [],
+            }
+        ],
+    }
+
+
+def write_batch_artifacts(root: Path, summary: dict[str, Any], violations: dict[str, Any]) -> Path:
+    out = Path(root) / summary["batch_id"]
+    out.mkdir(parents=True, exist_ok=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    violations = (
-        v.to_dict()
-        if v is not None
-        else {
-            "batch_id": result.batch_id,
-            "contract": {"name": contract.name, "version": contract.version},
-            "total_rows": 0,
-            "invalid_rows": 0,
-            "passed": False,
-            "violations": [
-                {
-                    "rule_id": f"{contract.name}.vendor.{result.status}",
-                    "column": None,
-                    "rule": result.status,
-                    "description": result.decision.reason,
-                    "severity": ERROR,
-                    "scope": "batch",
-                    "count": 0,
-                    "samples": [],
-                }
-            ],
-        }
-    )
     (out / "violations.json").write_text(json.dumps(violations, indent=2), encoding="utf-8")
+    return out
+
+
+def _write_vendor_artifacts(
+    result: VendorRunResult, contract: Contract, root: Path, data: bytes, run_id: str
+) -> None:
+    summary = build_summary(result, contract, hashlib.sha256(data).hexdigest(), run_id)
+    result.artifacts_dir = write_batch_artifacts(root, summary, build_violations(result, contract))
 
 
 # ---- whole run ------------------------------------------------------------------------
@@ -344,20 +355,44 @@ def run_vendors(
     return results, correlation
 
 
+@dataclass(frozen=True)
+class CorrelationRecord:
+    vendor_id: str
+    template_id: str | None
+    validated: bool
+    status: str
+    error_rules: tuple[str, ...]
+
+
 def correlate(results: list[VendorRunResult]) -> dict[str, Any]:
+    return correlate_records(
+        [
+            CorrelationRecord(
+                r.vendor_id,
+                r.vendor.template_id if r.vendor else None,
+                r.validation is not None,
+                r.status,
+                tuple(r.error_rules()),
+            )
+            for r in results
+        ]
+    )
+
+
+def correlate_records(records: list[CorrelationRecord]) -> dict[str, Any]:
     """Count how many vendors failed each rule. Isolated failures point at a vendor;
     widespread ones (many vendors, several templates) point at our own code or contract."""
-    ran = [r for r in results if r.validation is not None]
+    ran = [r for r in records if r.validated]
     threshold = max(WIDESPREAD_MIN_VENDORS, round(len(ran) * WIDESPREAD_SHARE))
-    vendors_by_rule: dict[str, list[VendorRunResult]] = defaultdict(list)
+    vendors_by_rule: dict[str, list[CorrelationRecord]] = defaultdict(list)
     for r in ran:
-        for rule in r.error_rules():
+        for rule in r.error_rules:
             vendors_by_rule[rule].append(r)
+    per_template_total = Counter(r.template_id for r in ran if r.template_id)
 
     rules = []
     for rule_id, failing in sorted(vendors_by_rule.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        templates = Counter(r.vendor.template_id for r in failing if r.vendor)
-        per_template_total = Counter(r.vendor.template_id for r in ran if r.vendor)
+        templates = Counter(r.template_id for r in failing if r.template_id)
         n = len(failing)
         if n >= threshold and len(templates) >= 2:
             signal = "widespread"
@@ -379,7 +414,7 @@ def correlate(results: list[VendorRunResult]) -> dict[str, Any]:
     return {
         "vendors_run": len(ran),
         "widespread_threshold": threshold,
-        "unregistered_vendors": sorted(r.vendor_id for r in results if r.status == "unregistered_vendor"),
+        "unregistered_vendors": sorted(r.vendor_id for r in records if r.status == "unregistered_vendor"),
         "rules": rules,
     }
 
