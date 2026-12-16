@@ -1,0 +1,323 @@
+{
+  "datasets": [
+    {
+      "name": "ds_kpis",
+      "displayName": "Headline numbers",
+      "queryLines": [
+        "SELECT\n",
+        "  count(*) AS vendors,\n",
+        "  count_if(health = 'red') AS red_vendors,\n",
+        "  count_if(health = 'amber') AS amber_vendors,\n",
+        "  sum(rows_quarantined) AS rows_quarantined,\n",
+        "  (SELECT count(*) FROM workspace.gold.rule_failures) AS rules_failing,\n",
+        "  (SELECT sum(net_commission) FROM workspace.gold.commission_monthly) AS net_commission\n",
+        "FROM workspace.gold.vendor_scorecard"
+      ]
+    },
+    {
+      "name": "ds_scorecard",
+      "displayName": "Vendor scorecard",
+      "queryLines": [
+        "SELECT vendor_id, vendor_name, tier, owner, template_id, last_status, health,\n",
+        "       rows_received, rows_quarantined, drift_events, pass_rate\n",
+        "FROM workspace.gold.vendor_scorecard"
+      ]
+    },
+    {
+      "name": "ds_rules",
+      "displayName": "Rule failures",
+      "queryLines": [
+        "SELECT rule_id, vendors_failing, rows_failing, signal, example_description\n",
+        "FROM workspace.gold.rule_failures"
+      ]
+    },
+    {
+      "name": "ds_commission",
+      "displayName": "Commission by month",
+      "queryLines": [
+        "SELECT period, carrier_id, product_line, state, statement_lines, agents, vendors,\n",
+        "       premium, commission_paid, chargebacks, net_commission\n",
+        "FROM workspace.gold.commission_monthly"
+      ]
+    },
+    {
+      "name": "ds_quarantine",
+      "displayName": "Quarantined rows",
+      "queryLines": [
+        "SELECT vendor_id, period, row_number, outcome, rule_ids, raw_json\n",
+        "FROM workspace.quarantine.statement_lines"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "Overview",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layout": [
+        {
+          "widget": {
+            "name": "title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Vendor contract health\n",
+                "Commission statements from every vendor, checked against one canonical data contract. Red = blocked, amber = partially loaded, green = clean."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_vendors",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(vendors)",
+                      "expression": "SUM(`vendors`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(vendors)",
+                  "displayName": "Vendors processed"
+                }
+              },
+              "frame": {
+                "title": "Vendors processed",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_red",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(red_vendors)",
+                      "expression": "SUM(`red_vendors`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(red_vendors)",
+                  "displayName": "Vendors blocked (red)"
+                }
+              },
+              "frame": {
+                "title": "Vendors blocked (red)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_amber",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(amber_vendors)",
+                      "expression": "SUM(`amber_vendors`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(amber_vendors)",
+                  "displayName": "Partially loaded (amber)"
+                }
+              },
+              "frame": {
+                "title": "Partially loaded (amber)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_quarantined",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(rows_quarantined)",
+                      "expression": "SUM(`rows_quarantined`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(rows_quarantined)",
+                  "displayName": "Rows quarantined"
+                }
+              },
+              "frame": {
+                "title": "Rows quarantined",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_rules",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(rules_failing)",
+                      "expression": "SUM(`rules_failing`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(rules_failing)",
+                  "displayName": "Rules failing"
+                }
+              },
+              "frame": {
+                "title": "Rules failing",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 5,
+            "width": 2,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_commission",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ds_kpis",
+                  "fields": [
+                    {
+                      "name": "sum(net_commission)",
+                      "expression": "SUM(`net_commission`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(net_commission)",
+                  "displayName": "Net commission loaded",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact"
+                  }
+                }
+              },
+              "frame": {
+                "title": "Net commission loaded",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 5,
+            "width": 2,
+            "height": 3
+          }
+        }
+      ]
+    }
+  ]
+}
