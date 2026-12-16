@@ -47,3 +47,13 @@ The `search_code` tool fixed the out-of-date contract scenario. The dip in `code
 - Several things changed between runs, and the agent is not fully deterministic.
 - Prices and model IDs came from OpenAI's pricing page and third-party sources, and may change.
 - Only OpenAI models were tested. The provider interface supports others, but they have not been measured.
+
+## Vendor scenarios
+
+Five more scenarios exercise the multi-vendor path on an 80-vendor world: `vendor_source_defect`
+(bad rows from one vendor, no fix), `vendor_column_renamed` and `vendor_date_format`
+(the vendor changed its file, so its override needs a mapping), `vendor_new_product_line`
+(the contract is out of date), and `vendor_mapping_regression` (a code change broke one
+conversion). A fix passes only if the tests pass and re-running the affected vendors' own
+files through the pipeline clears their errors. These scenarios are covered by the test
+suite with a scripted model; live model results will be added here once they are run.

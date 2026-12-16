@@ -1,191 +1,246 @@
 # data-contract-sentinel
 
-A contract-first data pipeline guard. A written data contract defines what correct data looks like. Deterministic validation enforces it before anything reaches the warehouse. When a rule fails, bad rows are quarantined, run artifacts are written, and an AI agent investigates, writes an incident report, and opens a GitHub pull request.
+A contract-first data pipeline guard for data that arrives from many vendors in many formats.
+A written data contract defines what correct data looks like. Deterministic validation
+enforces it before anything reaches the warehouse, one vendor at a time. When a rule fails,
+bad rows are quarantined, the vendor is scored, and an AI agent investigates, writes an
+incident report, and opens a GitHub pull request with a tested fix.
 
 **The contract enforces. The agent investigates and proposes. A human decides.**
 
+![Vendor contract health dashboard on Databricks: 1,000 vendors processed, 30 blocked, 56 partially loaded, 12 rules failing, one rule failing at 50 vendors](docs/images/01-dashboard-overview.png)
+
+## The problem
+
+A health insurer pays agent commissions through hundreds of distribution vendors. Every month
+each vendor sends a commission statement, and each one sends it differently: CSV with US
+dates, semicolon files with numeric product codes, nested JSON from an API, Excel with a
+title block above the header.
+
+One bad file can pay the wrong agent, miss a chargeback or skew state reporting. Stopping the
+whole pipeline because one vendor is broken delays everyone else. So the pipeline has to:
+
+1. turn every vendor's layout into **one canonical shape**,
+2. check it against **one contract**,
+3. **isolate** each vendor, so one bad file never blocks the other 999,
+4. tell a **vendor problem** apart from **our problem** (a rule failing at 50 vendors at once is a contract change, not 50 bad vendors),
+5. get each incident to the right person with the evidence and, where possible, a fix.
+
+## Results on 1,000 vendors
+
+One synthetic month: 1,000 registered vendors across 6 file layouts, plus one vendor nobody
+registered. 92 vendors have problems injected on purpose, with a ground-truth file to score
+against.
+
+| | |
+|---|---|
+| Files processed | 1,001 (CSV, nested JSON, Excel) |
+| Rows received | 72,767 from registered vendors |
+| Vendors fully loaded | 915 |
+| Vendors partially loaded | 56 (bad rows quarantined, good rows loaded) |
+| Vendors blocked | 29 (too many bad rows, or a renamed column) |
+| Unregistered vendor | 1, with an onboarding mapping drafted automatically |
+| Rows loaded / quarantined | 71,632 / 1,135 |
+| False positives against the ground truth | 0 |
+| Runtime | about a minute on a laptop; one parallel Spark job on Databricks |
+
+The same code produces the same numbers locally and on Databricks.
+
+![Vendor health by file layout, and the vendors needing attention sorted by quarantined rows](docs/images/02-dashboard-vendors.png)
+
+The correlation step found that `product_line.allowed_values` fails at **50 vendors across
+all 6 layouts**. That is not 50 vendor problems: a new product line (VISION) started
+appearing, so the contract needs a decision. The agent files it as **one** grouped incident
+instead of 50, investigates the 24 most important single-vendor incidents (blocked vendors
+first), and drafts the onboarding mapping for the unregistered vendor.
+
+Business users can ask questions in plain English through a Databricks Genie space built on
+the gold tables. Every number below was checked against the tables:
+
+![Genie answering "Which vendors are red, and who owns them?": 30 vendors, all long-tail, with the breakdown by owner](docs/images/03-genie-question.png)
+
 ## How it works
-
-![From a bad vendor file to a reviewed fix: contract check, quarantine or block, AI agent, pull request, human decision](docs/flow.png)
-
-The pipeline itself, in more detail:
 
 ```mermaid
 flowchart LR
-    A[Source CSV] --> B[normalize]
-    B --> C{validate against contract}
-    C -->|passes| D[(analytics.orders_clean)]
-    C -->|some rows fail| E[(analytics.orders_quarantine)]
-    C -->|too many fail or schema drift| F[block whole batch]
-    C --> G[runs/batch/violations.json]
-    G -.->|exit code 1| H[AI agent: report + PR]
+    F[Vendor files<br/>CSV, JSON, Excel] --> R[Reader per template]
+    R --> M[Map to canonical shape<br/>rename + convert<br/>detect drift]
+    M --> V{Validate against<br/>one contract}
+    V -->|clean rows| S[(silver)]
+    V -->|bad rows + rules| Q[(quarantine)]
+    V -->|over threshold or drift| B[block this vendor only]
+    V --> C[Scorecard + cross-vendor correlation]
+    C -->|incidents| A[Investigation agent]
+    A --> PR[PR: mapping or contract fix,<br/>proven on the vendor's file]
+    A --> I[Issue: source defect,<br/>vendor follow-up]
+    PR --> H[Human review]
 ```
 
-Both halves are built and tested, and the agent has run live against a real model on this repo (see Results so far).
+- **One canonical contract** (`contracts/commission_statement.yaml`): 16 fields and 7
+  cross-field checks, grouped by data quality dimension: completeness, validity,
+  consistency, uniqueness, referential integrity (agent must be appointed), reconciliation
+  (lines must add up to the statement total) and volume. Why each field and rule exists:
+  [docs/contract-design.md](docs/contract-design.md).
+- **Six templates** (`vendors/templates/`) describe the file layouts: reader settings, column
+  names, and conversions (date formats, cents to dollars, percent to fraction, product codes).
+- **A registry** (`vendors/registry.csv`) maps each vendor to a template, tier, owner and
+  threshold (5% for high-volume vendors, 10% for the long tail). A vendor that deviates from
+  its template gets a small override file in `vendors/overrides/`.
+- **Per-vendor isolation**: each file is validated, routed and scored on its own.
+- **Cross-vendor correlation** labels every failing rule `isolated`, `clustered`,
+  `template_wide` or `widespread`.
+- **Deterministic onboarding**: for an unknown vendor, the pipeline matches its columns to the
+  contract by name similarity and by how well the values fit, guesses conversions, picks the
+  closest template and drafts the registry row for review.
 
 ## Quickstart
 
 ```bash
-pip install -e ".[dev]"          # add ",snowflake" for the Snowflake adapter
-pytest                           # 125 tests
+pip install -e ".[dev]"
+pytest                                          # 349 tests
 
-# Ready-made samples live in samples/. To regenerate them elsewhere:
-contractsentinel make-sample --out data/landing
+# Multi-vendor: generate a month of vendor files, then run the pipeline
+contractsentinel generate-vendors --vendors 1000 --landing data/landing
+contractsentinel run-vendors --landing data/landing --artifacts runs/vendors   # exit 1 = incidents
+contractsentinel investigate --runs runs/vendors --dry-run --no-llm            # what the agent would file
 
-contractsentinel run samples/orders_2026-10-01.csv    # clean: exit code 0
-contractsentinel run samples/orders_2026-10-02.csv    # defective: exit code 1
-contractsentinel run samples/orders_2026-10-02.csv --dry-run   # validate only
-contractsentinel summarize                            # Markdown summary of everything in runs/
+# Draft a mapping for a new vendor from a sample file
+contractsentinel onboard data/landing/2026-11/V1001.csv --vendor-id V1001
 ```
 
-The defective batch has seven bad rows out of forty: two empty customer IDs, a wrong date format, text in `amount`, a negative amount, a mistyped status with an unknown region, and a duplicate order ID. Under the default policy, 33 rows load and 7 are quarantined with the exact rules they broke and the raw values the source sent.
+Each vendor run writes `runs/vendors/<vendor>_<period>/summary.json` and `violations.json`, plus
+`runs/vendors/_run/` with the run log, run history, vendor scorecard, correlation and a
+Markdown summary.
+
+## On Databricks
+
+The same Python functions run on Databricks: Auto Loader ingests the files into bronze, each
+vendor file is mapped and validated as its own Spark task (`applyInPandas`), clean rows are
+merged into silver, and gold tables feed an AI/BI dashboard and a Genie space. Everything runs
+on the free Databricks Free Edition. Setup, tables and limits:
+[docs/databricks.md](docs/databricks.md).
+
+```
+landing volume -> bronze.vendor_files -> bronze.raw_records -> silver.statement_lines
+                                                            -> quarantine.statement_lines
+                                                            -> ops.vendor_runs / rule_violations / rule_correlation
+                                                            -> gold.commission_monthly / vendor_scorecard / rule_failures
+```
+
+## Investigation agent
+
+When a run has incidents, `contractsentinel investigate` hands each one to the agent. It reads
+the evidence with read-only tools (run artifacts, the vendor's config, its history, a masked
+preview of its file, how many other vendors fail the same rule, the code and git history),
+classifies the root cause and files the result:
+
+- **Pull request**, when it proposes an exact fix, the fix passes validation, the full test
+  suite passes on a throwaway branch, and, for vendor incidents, re-running the vendor's own
+  file through the pipeline shows the errors are gone.
+- **Issue**, in every other case: source defects to raise with the vendor, no fix, failing
+  tests, or no model configured.
+
+Root causes: `source_defect`, `code_regression`, `contract_out_of_date`, `schema_drift`,
+`vendor_schema_drift`, `vendor_mapping_out_of_date`, `new_vendor`. For a vendor, the agent may
+only edit that vendor's override file; it never edits templates or the registry, and it never
+merges. Sensitive columns are masked before any sample reaches the model.
+
+The agent talks to a provider-neutral interface (`contractsentinel/llm/`). OpenAI is the
+default; set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-6-luna`). Without a
+key, the agent still files a deterministic report.
 
 ## GitHub Actions
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, pull requests | Runs the tests on Python 3.11 and 3.13 |
-| `pipeline.yml` | manual dispatch, or CSVs pushed to `landing/` | Runs the pipeline, uploads `runs/` as an artifact, writes a job summary, and exposes a `violations` output |
+| `ci.yml` | push to `main`, pull requests | tests on Python 3.11 and 3.13 |
+| `vendor-pipeline.yml` | manual | generates vendor files, runs the multi-vendor pipeline, hands incidents to the agent |
+| `databricks-investigate.yml` | manual | downloads a Databricks run's artifacts and runs the same agent |
+| `pipeline.yml` | manual, or CSVs pushed to `landing/` | the single-contract orders pipeline and its agent job |
+| `eval.yml` | manual | scores the agent on scenarios with known answers |
 
-A contract violation does not fail the pipeline job. It sets `violations=true`, which is the trigger for the agent job. A tool error (exit code 2) does fail the job. The DuckDB file is ephemeral in Actions, so each run starts with an empty warehouse; point at Snowflake for persistence.
-
-The full trigger table, root-cause classes, and guardrails are in [docs/workflow.md](docs/workflow.md).
-
-## The contract
-
-`contracts/orders.yaml` is the single source of truth. Per field it supports:
-
-| Key | Meaning |
-|---|---|
-| `type` | `string`, `integer`, `decimal`, `date` |
-| `nullable` | whether null is allowed (`source.null_tokens` defines null) |
-| `unique` | unique within the batch |
-| `pattern` | regex the whole value must match (strings) |
-| `allowed` | list of permitted values (strings) |
-| `format` | `strptime` format, checked strictly (dates) |
-| `scale` | maximum decimal places, so values are never silently rounded |
-| `min`, `max` | numeric bounds |
-
-Contract files are validated on load. Table and column names are restricted to safe identifiers because they end up in SQL.
-
-### Failure policy
-
-```yaml
-failure_policy:
-  mode: quarantine          # or block_batch
-  max_violation_rate: 0.20
-```
-
-- `quarantine`: valid rows load, invalid rows go to the quarantine table. If more than `max_violation_rate` of rows are invalid, the whole batch is blocked, because the source is probably broken.
-- `block_batch`: any violation blocks the whole batch.
-- Schema drift (a missing required column) or an empty file always blocks the batch.
-- An unexpected extra column is a warning only; the column is dropped.
-
-Batches are idempotent. Re-running a batch replaces that batch's rows in both tables, so a corrected file can be resent under the same name.
-
-## Exit codes
-
-| Code | Meaning |
-|---|---|
-| 0 | batch passed the contract |
-| 1 | contract violated, which is the agent's trigger |
-| 2 | the tool itself failed (bad contract, missing file, connection error) |
-
-## Run artifacts
-
-Each run writes `runs/<batch_id>/summary.json` (decision, counts, file SHA-256, contract version) and `violations.json` (every failed rule with counts and sample rows). These are the audit trail and the agent's input.
-
-## Warehouses
-
-- **DuckDB** (default): local, free, no setup. `--db data/warehouse.duckdb`.
-- **Snowflake**: `--warehouse snowflake`. Configure through environment variables listed in `.env.example`. Key-pair auth is supported and preferred.
-
-Adapters implement a small interface (`ensure_tables`, `replace_batch_clean`, `replace_batch_quarantine`, `count_rows`), so adding another warehouse means one new file.
-
-## LLM layer
-
-The agent only talks to a provider-neutral interface in `contractsentinel/llm/`. OpenAI is the default provider:
-
-```bash
-export OPENAI_API_KEY=...
-export OPENAI_MODEL=...      # a tool-calling model; defaults to gpt-6-luna
-```
-
-The client uses OpenAI's Responses API by default, because newer reasoning models need it for tool calling. When `OPENAI_BASE_URL` points at another OpenAI-compatible endpoint, such as a local Ollama server, it uses Chat Completions instead. Override with `OPENAI_API=responses|chat`. Other providers can be added by implementing `LLMClient` and calling `register_provider`. `ScriptedLLMClient` replays canned responses so the agent loop can be tested without network access or spend.
-
-## Investigation agent
-
-When the pipeline exits with code 1, the `agent` job in `pipeline.yml` runs `contractsentinel investigate`. It reads the run artifacts, lets the model inspect the code and git history with read-only tools, and files the result:
-
-- **Pull request**, when the model proposes an exact fix, the fix passes validation, and the full test suite passes on a throwaway branch.
-- **Issue**, in every other case (source defects, no fix, failing tests, no LLM, LLM errors).
-
-Try it without GitHub or a model: `contractsentinel investigate --runs runs --dry-run --no-llm`.
-
-One-time repository setup for the workflow:
-
-1. Settings > Actions > General > Workflow permissions: enable **Allow GitHub Actions to create and approve pull requests** (without it the agent falls back to an Issue).
-2. Settings > Secrets and variables > Actions: add the secret `OPENAI_API_KEY`. Optional variables: `OPENAI_MODEL`, `OPENAI_BASE_URL`, `LLM_PROVIDER`. With no key the agent still files a deterministic report.
-
-PRs opened with the workflow token do not trigger CI automatically; push an empty commit or close and reopen the PR. See `docs/workflow.md` for the guardrails.
+One-time repository setup: Settings > Actions > General > Workflow permissions, enable
+**Allow GitHub Actions to create and approve pull requests**, and add the secret
+`OPENAI_API_KEY`. The Databricks workflow also needs `DATABRICKS_HOST` and `DATABRICKS_TOKEN`.
+Fix commits from the agent are attributed through `COMMIT_AUTHOR_NAME` and
+`COMMIT_AUTHOR_EMAIL` in the workflows.
 
 ## Model evaluation
 
-`contractsentinel eval` runs the agent on four built-in scenarios with known answers (source defect, code regression, out-of-date contract, schema drift) and scores it with code, not with another model: right root cause, right suspect commit, and for fixes, whether the tests pass and the broken batch passes the contract afterwards. The `Model eval` workflow runs it with your repository secret and posts the results as an Issue.
+`contractsentinel eval` runs the agent on scenarios whose true answer is known and scores it
+with code, not with another model: right root cause, right suspect commit, and for fixes,
+whether the tests pass and the broken data passes the contract afterwards.
+
+On the four single-contract scenarios, `gpt-6-luna` passed 30 of 32 trials in the latest run
+(about $0.004 per incident) with the right root cause in all 32; `gpt-6.1-sol` passed about
+the same share at roughly 14 times the cost. The evals exposed a real gap (fixes that repaired
+the batch but broke a test pinning the old value), and adding a code-search tool fixed it.
+Five vendor scenarios (source defect, renamed column, changed date format, new product line,
+mapping regression) run on an 80-vendor world. Method and limits: [docs/eval.md](docs/eval.md).
 
 ```bash
-contractsentinel eval --models gpt-6-luna,gpt-6.1-sol --trials 3
+contractsentinel eval --models gpt-6-luna --trials 3
 ```
 
-It calls the real model, so it costs money. Prices live in `src/contractsentinel/evals.py` and can be overridden with `--price MODEL=IN,OUT`.
+## The original single-contract pipeline
 
-## Results so far
+The project started with one contract for one feed (`contracts/orders.yaml`), and that path
+is unchanged:
 
-Measured on four scenarios with known answers (see [docs/eval.md](docs/eval.md) for method and limits):
+```bash
+contractsentinel run samples/orders_2026-10-01.csv    # clean: exit code 0
+contractsentinel run samples/orders_2026-10-02.csv    # 7 bad rows of 40: exit code 1
+contractsentinel summarize
+```
 
-- `gpt-6-luna` passed 30 of 32 trials in the latest run (about $0.004 per incident), with the right root cause in all 32.
-- `gpt-6.1-sol` passed about the same share of trials as Luna (18 of 24 vs 17 of 24) in an earlier comparison at roughly 14 times the cost, so Luna is the default.
-- The evals exposed a real gap (fixes that repaired the batch but broke a test pinning the old value). Adding a code-search tool fixed it.
+![From a bad file to a reviewed fix: contract check, quarantine or block, agent, pull request, human decision](docs/flow.png)
 
-Live demos on this repo: an Issue for a source defect ([#11](https://github.com/Aditya-ARC/data-contract-sentinel/issues/11)) and a pull request with a tested fix for a code regression ([#13](https://github.com/Aditya-ARC/data-contract-sentinel/pull/13)).
+Contract keys per field: `type` (`string`, `integer`, `decimal`, `date`), `nullable`,
+`unique`, `pattern`, `allowed`, `format`, `scale`, `min`, `max`, `sensitive`. Contract-level
+`checks` add the cross-field rules used by the commission contract (`unique_together`,
+`sign_by_category`, `product_within_tolerance`, `date_order`, `sum_matches`, `in_reference`).
+
+Failure policy: `quarantine` loads valid rows and quarantines invalid ones, blocking the batch
+when the share of invalid rows passes `max_violation_rate`; `block_batch` blocks on any
+violation. A missing required column or an empty file always blocks. Batches are idempotent.
+
+Exit codes: `0` passed, `1` contract violated (the agent's trigger), `2` the tool failed.
+Warehouses: DuckDB (default) and Snowflake (`--warehouse snowflake`, settings in
+`.env.example`), behind a small adapter interface.
 
 ## Layout
 
 ```
-contracts/orders.yaml          the contract
-samples/                       a clean and a defective sample batch (synthetic)
-landing/                       drop batch CSVs here to trigger the pipeline workflow
-docs/workflow.md               trigger table, root causes, guardrails
-.github/workflows/             ci.yml, pipeline.yml
+contracts/
+  commission_statement.yaml    canonical contract for vendor commission statements
+  reference/agent_roster.csv   appointed agents (referential integrity)
+  orders.yaml                  the original single-feed contract
+vendors/
+  templates/                   six file layouts and their conversions
+  registry.csv                 1,000 vendors: template, tier, owner, threshold
+  overrides/                   per-vendor exceptions (the only vendor files the agent may edit)
+databricks/
+  notebooks/                   00_setup ... 04_publish_gold
+  dashboards/                  AI/BI dashboard definition
+  genie_space.md               Genie title, tables, instructions, trusted SQL
+databricks.yml                 the pipeline as a Databricks job
 src/contractsentinel/
-  contract.py                  load and validate the contract file
-  validator.py                 deterministic rules -> violations
-  transform.py                 normalize + typed casts (the pipeline code the agent will read)
-  pipeline.py                  validate, decide, load, write artifacts
-  adapters/                    DuckDB and Snowflake
-  llm/                         provider-neutral types, OpenAI client (Responses + Chat), factory, scripted client
-  evals.py                     scenarios with known answers and deterministic scoring
-  summary.py                   Markdown run summaries (used in Actions)
+  contract.py, validator.py    contract loading, field rules and cross-field checks
+  vendors/                     readers, templates, registry, mapping, generator,
+                               pipeline, onboarding, spark_jobs
   agent/                       tools, loop, schema, fixes, report, GitHub client, orchestration
-  cli.py                       contractsentinel make-sample | run | summarize | investigate
-tests/                         see `pytest`
+  llm/                         provider-neutral interface and OpenAI client
+  evals.py                     scenarios with known answers and deterministic scoring
+  pipeline.py, adapters/       single-contract pipeline, DuckDB and Snowflake
+docs/                          contract design, Databricks guide, workflow, eval results
+tests/
 ```
-
-## Status and roadmap
-
-- [x] Contract, validator, quarantine, run artifacts
-- [x] DuckDB and Snowflake adapters
-- [x] LLM provider interface with OpenAI client
-- [x] GitHub Actions: CI and a pipeline workflow that exposes a `violations` output
-- [x] Investigation agent: read-only tools, bounded loop, incident report (Issue when there is no code fix)
-- [x] PR creation with guardrails (tests must pass, never merges, human review required)
-- [x] Eval harness: broken-batch scenarios scored deterministically, per model
-- [x] Demo: a "harmless" commit breaks date handling, a bad batch arrives, the agent finds the commit and opens a tested fix PR
 
 ## Known limits
 
-- The Snowflake adapter is tested against a fake connection that checks the SQL and transactions. It has not been run against a live account.
-- The unit tests use a stub of the OpenAI SDK. The live API has been exercised through the demo runs and the model evaluation, not in CI.
-- Uniqueness is checked within a batch, not against rows already in the warehouse.
-- `violations.json` contains sample values from the source. Columns marked `sensitive` in the contract are masked before the agent sees them. Other columns are not, so mark every sensitive field.
-- Changing a field's type in the contract does not migrate an existing table.
+- The vendor data is synthetic, generated to look like real commission statements. Real vendor files are confidential.
+- The Databricks dashboard file holds the datasets and headline tiles; the three charts were added and published in the dashboard editor.
+- Genie answers depend on its instructions and trusted queries. Check new questions against the gold tables before relying on them.
+- Uniqueness is checked within a vendor file, not against rows already in the warehouse.
+- The Snowflake adapter is tested against a fake connection, not a live account.
+- Columns marked `sensitive` are masked before the agent sees them. Other columns are not, so every sensitive field must be marked.
