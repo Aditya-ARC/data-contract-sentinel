@@ -30,6 +30,7 @@ T = {
     "raw": f"{CATALOG}.bronze.raw_records",
     "silver": f"{CATALOG}.silver.statement_lines",
     "quarantine": f"{CATALOG}.quarantine.statement_lines",
+    "outcomes": f"{CATALOG}.ops.latest_outcomes",
     "runs": f"{CATALOG}.ops.vendor_runs",
     "violations": f"{CATALOG}.ops.rule_violations",
     "correlation": f"{CATALOG}.ops.rule_correlation",

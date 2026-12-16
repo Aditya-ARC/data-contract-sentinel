@@ -39,7 +39,11 @@ raw = spark.table(T["raw"]).where(F.col("period") == PERIOD)
 latest = raw.groupBy("source_file").agg(F.max("parsed_at").alias("parsed_at"))
 raw = raw.join(latest, ["source_file", "parsed_at"]).drop("parsed_at")
 
-out = spark_process(raw, VENDORS, CONTRACT, RUN_ID).cache()
+# Materialize once: serverless compute has no DataFrame cache, and every later step reads this.
+spark_process(raw, VENDORS, CONTRACT, RUN_ID).write.mode("overwrite").option(
+    "overwriteSchema", "true"
+).saveAsTable(T["outcomes"])
+out = spark.table(T["outcomes"])
 rows = out.where("record_type = 'row'")
 summary_rows = out.where("record_type = 'summary'").select("vendor_id", "summary_json", "violations_json").collect()
 print(f"run {RUN_ID}: {len(summary_rows)} vendor files processed")
