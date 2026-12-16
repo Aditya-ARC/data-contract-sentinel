@@ -297,7 +297,11 @@ def write_vendor_file(
         sheet.append(columns)
         for record in records:
             sheet.append([record.get(c, "") for c in columns])
-        book.save(path)
+        # Build the workbook in memory and write it in one pass: cloud volumes
+        # (Databricks Unity Catalog) do not allow the seek-back writes zip files use.
+        data = io.BytesIO()
+        book.save(data)
+        path.write_bytes(data.getvalue())
     return path
 
 
