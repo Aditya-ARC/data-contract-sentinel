@@ -40,6 +40,15 @@ from contractsentinel.llm.base import LLMClient
 
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+
+def commit_identity() -> tuple[str, str]:
+    """Name and email for fix commits: COMMIT_AUTHOR_NAME / COMMIT_AUTHOR_EMAIL when set
+    (the repository owner, so fixes are attributed to them), otherwise the Actions bot."""
+    name = os.environ.get("COMMIT_AUTHOR_NAME", "").strip() or BOT_NAME
+    email = os.environ.get("COMMIT_AUTHOR_EMAIL", "").strip() or BOT_EMAIL
+    return name, email
+
 GIT_TIMEOUT_SECONDS = 120
 
 SKIPPED = "skipped"
@@ -227,10 +236,11 @@ def _attempt_fix(
             if not ok:
                 return FixAttempt(False, ["The proposed fix passed the tests but did not fix the vendor data.", verify_note])
         _git(root, "add", "--", *changed)
+        author_name, author_email = commit_identity()
         _git(
             root,
-            "-c", f"user.name={BOT_NAME}",
-            "-c", f"user.email={BOT_EMAIL}",
+            "-c", f"user.name={author_name}",
+            "-c", f"user.email={author_email}",
             "commit", "-q",
             "-m", f"Fix data contract incident {batch_id}",
             "-m", fix.summary,

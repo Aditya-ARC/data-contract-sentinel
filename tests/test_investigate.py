@@ -13,6 +13,7 @@ from contractsentinel.agent.investigate import (
     PULL_REQUEST,
     SKIPPED,
     InvestigationSettings,
+    commit_identity,
     investigate_batch,
     investigate_runs,
 )
@@ -160,8 +161,8 @@ def test_regression_fix_that_passes_tests_opens_a_pr(incident_env, contract):
     assert git(incident_env.repo, "rev-parse", "--abbrev-ref", "HEAD") == "main"
     assert git(incident_env.repo, "status", "--porcelain") == ""
     assert (incident_env.repo / "src/demo/transform.py").read_text() == TRANSFORM_V2
-    # commit author is the bot and the fix is really in the branch
-    assert git(incident_env.remote, "log", "-1", "--format=%an", pr["head"]) == "github-actions[bot]"
+    # commit author is the configured identity and the fix is really in the branch
+    assert git(incident_env.remote, "log", "-1", "--format=%an", pr["head"]) == commit_identity()[0]
     assert "re.sub" in git(incident_env.remote, "show", f"{pr['head']}:src/demo/transform.py")
 
 
@@ -283,3 +284,15 @@ def test_cli_with_no_runs(tmp_path, incident_env, capsys):
     args = ["investigate", "--runs", str(tmp_path / "empty"), "--repo-root", str(incident_env.repo), "--dry-run", "--no-llm", "--contract", str(incident_env.repo / "contracts/orders.yaml")]
     assert main(args) == EXIT_OK
     assert "No run artifacts" in capsys.readouterr().out
+
+
+def test_commit_identity_defaults_to_actions_bot(monkeypatch):
+    monkeypatch.delenv("COMMIT_AUTHOR_NAME", raising=False)
+    monkeypatch.delenv("COMMIT_AUTHOR_EMAIL", raising=False)
+    assert commit_identity() == ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
+
+
+def test_commit_identity_uses_configured_author(monkeypatch):
+    monkeypatch.setenv("COMMIT_AUTHOR_NAME", "Jane Owner")
+    monkeypatch.setenv("COMMIT_AUTHOR_EMAIL", "jane@example.com")
+    assert commit_identity() == ("Jane Owner", "jane@example.com")
