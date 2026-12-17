@@ -77,7 +77,7 @@ fields:
   - name: product_line
     type: string
     nullable: false
-    allowed: [MA, PDP, MEDSUPP, DENTAL]
+    allowed: [MA, PDP, MEDSUPP, DENTAL, VISION]
     description: Medicare Advantage, Prescription Drug Plan, Medicare Supplement or Dental.
 
   - name: state
