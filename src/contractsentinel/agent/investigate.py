@@ -503,8 +503,18 @@ def investigate_vendor_run(
         if only_batch and summary_path.parent.name != only_batch:
             continue
         vendor_dirs.append((summary, summary_path.parent))
-    # Blocked vendors first: they lost a whole batch.
-    vendor_dirs.sort(key=lambda item: (item[0]["status"] != "blocked", item[0]["batch_id"]))
+    # Most urgent and most fixable first: blocked vendors whose file layout changed (renamed columns
+    # or values the mapping can no longer convert; a mapping fix unblocks them), then other blocked
+    # vendors, then partial loads.
+    def _priority(item):
+        vendor = item[0].get("vendor") or {}
+        failures = vendor.get("conversion_failures") or {}
+        layout_changed = bool((vendor.get("drift") or {}).get("detected")) or bool(
+            sum(failures.values()) if isinstance(failures, dict) else failures
+        )
+        return (item[0]["status"] != "blocked", not layout_changed, item[0]["batch_id"])
+
+    vendor_dirs.sort(key=_priority)
 
     for summary, batch_dir in vendor_dirs:
         batch_id = summary["batch_id"]

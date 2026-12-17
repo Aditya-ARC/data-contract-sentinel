@@ -78,6 +78,11 @@ def _build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--roster", default="contracts/reference/agent_roster.csv")
     gen.add_argument("--seed", type=int, default=7)
     gen.add_argument("--clean", action="store_true", help="Do not inject any problems.")
+    gen.add_argument(
+        "--contract",
+        default="contracts/commission_statement.yaml",
+        help="Contract the files are generated against (picks a new product line it does not accept yet).",
+    )
 
     rv = sub.add_parser(
         "run-vendors",
@@ -252,9 +257,11 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_generate_vendors(args: argparse.Namespace) -> int:
-    from contractsentinel.vendors.generator import generate
+    from contractsentinel.contract import load_contract
+    from contractsentinel.vendors.generator import generate, new_product_for
     from contractsentinel.vendors.templates import load_templates
 
+    product_line = load_contract(args.contract).field("product_line")
     truth = generate(
         load_templates(args.templates),
         args.landing,
@@ -264,6 +271,7 @@ def _cmd_generate_vendors(args: argparse.Namespace) -> int:
         period=args.period,
         seed=args.seed,
         scenarios=not args.clean,
+        new_product=new_product_for(product_line.allowed if product_line else None),
     )
     print(f"vendors:     {args.vendors} registered in {args.registry}")
     print(f"files:       {Path(args.landing) / args.period}")

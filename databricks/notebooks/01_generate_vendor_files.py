@@ -24,7 +24,7 @@ dbutils.widgets.dropdown("inject_problems", "yes", ["yes", "no"], "Inject proble
 import filecmp
 import tempfile
 
-from contractsentinel.vendors.generator import generate
+from contractsentinel.vendors.generator import generate, new_product_for
 
 # One file per vendor in the committed registry, so every vendor file matches its registered layout.
 count = len(VENDORS)
@@ -37,6 +37,7 @@ truth = generate(
     vendors=count,
     period=PERIOD,
     scenarios=dbutils.widgets.get("inject_problems") == "yes",
+    new_product=new_product_for(CONTRACT.field("product_line").allowed),
 )
 # The generator is deterministic: the registry it describes must be the one in Git.
 if not filecmp.cmp(scratch / "registry.csv", REPO_ROOT / "vendors" / "registry.csv", shallow=False):

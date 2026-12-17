@@ -9,7 +9,7 @@ import pytest
 
 from contractsentinel.contract import ContractError, load_contract, parse_contract
 from contractsentinel.validator import validate
-from contractsentinel.vendors.generator import generate
+from contractsentinel.vendors.generator import generate, new_product_for
 from contractsentinel.vendors.mapping import convert_series, map_batch
 from contractsentinel.vendors.onboarding import draft_mapping, name_score
 from contractsentinel.vendors.pipeline import correlate, run_vendors, scorecard
@@ -21,6 +21,13 @@ from contractsentinel.vendors.templates import (
     check_against_contract,
     load_templates,
 )
+
+
+def _new_product() -> str:
+    """A product line the repository's contract does not accept yet."""
+    contract = load_contract(Path(__file__).resolve().parents[1] / "contracts" / "commission_statement.yaml")
+    return new_product_for(contract.field("product_line").allowed)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = ROOT / "contracts" / "commission_statement.yaml"
@@ -48,8 +55,7 @@ def world(tmp_path_factory, templates):
         base / "roster.csv",
         vendors=60,
         period="2026-11",
-        seed=3,
-    )
+        seed=3, new_product=_new_product())
     # The contract reads the roster relative to its own folder, so point a copy at this roster.
     raw = (CONTRACT).read_text(encoding="utf-8").replace("reference/agent_roster.csv", str(base / "roster.csv"))
     contract_path = base / "contract.yaml"

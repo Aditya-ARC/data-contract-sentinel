@@ -197,6 +197,8 @@ def _base_repo(repo: Path, notices: str) -> None:
     )
     shutil.copy(root / "pyproject.toml", repo / "pyproject.toml")
     (repo / "docs").mkdir()
+    if notices == VENDOR_NOTICE_VISION:
+        notices = vision_notice(repo)
     (repo / "docs" / "vendor-notices.md").write_text(notices, encoding="utf-8")
     (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n*.egg-info/\n", encoding="utf-8")
     _git(repo, "init", "-q", "-b", "main")
@@ -214,10 +216,9 @@ VENDOR_NOTICE_VISION = """# Vendor notices
 
 Notices received from distribution vendors, newest first.
 
-- 2026-11-02: Carriers launched a stand-alone vision product for the 2027 plan year. Starting with
-  November 2026 statements, vendors report it with product line `VISION`. This is a confirmed,
-  intentional change agreed with the compensation team. Valid product lines are now MA, PDP,
-  MEDSUPP, DENTAL and VISION.
+- 2026-11-02: Carriers launched a new product line for the 2027 plan year. Starting with
+  November 2026 statements, vendors report it with product line `{product}`. This is a confirmed,
+  intentional change agreed with the compensation team. Valid product lines are now {valid}.
 - 2026-09-15: Quarterly reminder: statements are due within 10 business days of period end.
 """
 
@@ -230,6 +231,25 @@ Notices received from distribution vendors, newest first.
 
 _PERCENT_GOOD = 'return str((number / 100).quantize(Decimal("0.0001")))  # percent -> fraction'
 _PERCENT_BAD = 'return str((number / 1000).quantize(Decimal("0.0001")))  # percent -> fraction'
+
+
+def scenario_new_product(repo: Path) -> str:
+    """The product line the new-product scenario introduces: one the repo's contract lacks."""
+    from contractsentinel.contract import load_contract
+    from contractsentinel.vendors.generator import new_product_for
+
+    field = load_contract(repo / "contracts" / "commission_statement.yaml").field("product_line")
+    return new_product_for(field.allowed if field else None)
+
+
+def vision_notice(repo: Path) -> str:
+    from contractsentinel.contract import load_contract
+
+    product = scenario_new_product(repo)
+    field = load_contract(repo / "contracts" / "commission_statement.yaml").field("product_line")
+    current = list(field.allowed or ()) if field else []
+    valid = ", ".join(current) + f" and {product}" if current else product
+    return VENDOR_NOTICE_VISION.format(product=product, valid=valid)
 
 
 def _vendor_repo(repo: Path, landing: Path, notices: str, scenarios: bool) -> dict:
@@ -264,6 +284,7 @@ def _vendor_repo(repo: Path, landing: Path, notices: str, scenarios: bool) -> di
         period=VENDOR_PERIOD,
         seed=5,
         scenarios=scenarios,
+        new_product=scenario_new_product(repo),
     )
     _git(repo, "init", "-q", "-b", "main")
     return truth
@@ -329,7 +350,7 @@ def build_vendor_scenario(name: str, workdir: Path) -> Scenario:
         if rule is None or rule["signal"] != "widespread":
             raise EvalError("the new product line did not show up as a widespread rule")
         artifacts = build_group_incident(runs, rule, correlation)
-        description = "Many vendors started sending the announced VISION product line."
+        description = f"Many vendors started sending the announced {scenario_new_product(repo)} product line."
         cause, expect_fix = "contract_out_of_date", "required"
     else:
         rule = rules.get("commission_statement.check.commission_matches_rate")

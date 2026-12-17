@@ -20,12 +20,19 @@ from contractsentinel.agent.investigate import (
 from contractsentinel.agent.tools import ToolBox
 from contractsentinel.contract import load_contract
 from contractsentinel.llm.scripted import ScriptedLLMClient, tool_response
-from contractsentinel.vendors.generator import generate
+from contractsentinel.vendors.generator import generate, new_product_for
 from contractsentinel.vendors.pipeline import run_vendors
 from contractsentinel.vendors.registry import load_registry
 from contractsentinel.vendors.templates import load_templates
 
 from conftest import FakeGitHub, git
+
+
+def _new_product() -> str:
+    """A product line the repository's contract does not accept yet."""
+    contract = load_contract(Path(__file__).resolve().parents[1] / "contracts" / "commission_statement.yaml")
+    return new_product_for(contract.field("product_line").allowed)
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,8 +62,7 @@ def vendor_repo(tmp_path):
         repo / "vendors" / "registry.csv",
         repo / "contracts" / "reference" / "agent_roster.csv",
         vendors=60,
-        seed=3,
-    )
+        seed=3, new_product=_new_product())
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "Initial")
     git(repo, "remote", "add", "origin", str(remote))

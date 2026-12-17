@@ -21,7 +21,7 @@ import random
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from contractsentinel.vendors.templates import Template
 
@@ -322,6 +322,21 @@ def _inject_source_defect(rows: list[dict[str, str]], rng: random.Random) -> str
     return kind
 
 
+# A product line the contract does not accept yet, injected to simulate a business change.
+# The first one not already in the contract is used, so the scenario keeps working after
+# the contract accepts an earlier one.
+NEW_PRODUCT_CANDIDATES = ("VISION", "HEARING", "LIFE", "CRITICAL_ILLNESS")
+
+
+def new_product_for(allowed: Iterable[str] | None) -> str:
+    """The first candidate product line that `allowed` (the contract's list) does not contain."""
+    taken = set(allowed or ())
+    for name in NEW_PRODUCT_CANDIDATES:
+        if name not in taken:
+            return name
+    raise ValueError("every candidate new product line is already allowed by the contract")
+
+
 def generate(
     templates: dict[str, Template],
     out_dir: str | Path,
@@ -331,6 +346,7 @@ def generate(
     period: str = "2026-11",
     seed: int = 7,
     scenarios: bool = True,
+    new_product: str = "VISION",
 ) -> dict[str, Any]:
     """Write roster, registry and one landing file per vendor. Returns the ground truth."""
     year, month = (int(x) for x in period.split("-"))
@@ -382,8 +398,8 @@ def generate(
             events.append({"scenario": "source_defect", "detail": kind})
         if v.vendor_id in picks["new_product_line"]:
             for row in rng.sample(rows, k=min(len(rows), rng.randint(1, 3))):
-                row["product_line"] = "VISION"  # coded vendors send the new value as text too
-            events.append({"scenario": "new_product_line", "detail": "VISION"})
+                row["product_line"] = new_product  # coded vendors send the new value as text too
+            events.append({"scenario": "new_product_line", "detail": new_product})
 
         date_override = None
         if v.vendor_id in picks["date_format_changed"]:

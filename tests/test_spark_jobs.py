@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from contractsentinel.contract import load_contract
-from contractsentinel.vendors.generator import generate
+from contractsentinel.vendors.generator import generate, new_product_for
 from contractsentinel.vendors.pipeline import run_vendors
 from contractsentinel.vendors.registry import load_registry
 from contractsentinel.vendors.spark_jobs import (
@@ -26,6 +26,13 @@ from contractsentinel.vendors.spark_jobs import (
 )
 from contractsentinel.vendors.templates import load_templates
 
+
+def _new_product() -> str:
+    """A product line the repository's contract does not accept yet."""
+    contract = load_contract(Path(__file__).resolve().parents[1] / "contracts" / "commission_statement.yaml")
+    return new_product_for(contract.field("product_line").allowed)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -33,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def world(tmp_path_factory):
     base = tmp_path_factory.mktemp("spark")
     templates = load_templates(ROOT / "vendors" / "templates")
-    generate(templates, base / "landing", base / "registry.csv", base / "roster.csv", vendors=40, seed=9)
+    generate(templates, base / "landing", base / "registry.csv", base / "roster.csv", vendors=40, seed=9, new_product=_new_product())
     raw = (ROOT / "contracts" / "commission_statement.yaml").read_text().replace(
         "reference/agent_roster.csv", str(base / "roster.csv"))
     (base / "contract.yaml").write_text(raw)

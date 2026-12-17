@@ -255,7 +255,10 @@ def test_report_counts_trials_where_the_warning_was_sent():
 
 # ---- multi-vendor scenarios ------------------------------------------------------------------
 
-PRODUCT_OLD = "allowed: [MA, PDP, MEDSUPP, DENTAL]"
+PRODUCT_OLD = next(
+    line.strip() for line in (evals._project_root() / "contracts" / "commission_statement.yaml").read_text().splitlines()
+    if line.strip().startswith("allowed: [MA, PDP")
+)
 
 
 def test_vendor_scenarios_point_at_the_right_incident(scenarios):
@@ -309,9 +312,11 @@ def test_vendor_date_format_fix(scenarios, tmp_path):
 
 def test_new_product_line_needs_a_contract_change(scenarios, tmp_path):
     s = scenarios["vendor_new_product_line"]
-    fix = {"summary": "add VISION", "edits": [
-        {"path": "contracts/commission_statement.yaml", "old": PRODUCT_OLD,
-         "new": "allowed: [MA, PDP, MEDSUPP, DENTAL, VISION]"}]}
+    product = evals.scenario_new_product(evals._project_root())
+    old = PRODUCT_OLD
+    fix = {"summary": f"add {product}", "edits": [
+        {"path": "contracts/commission_statement.yaml", "old": old,
+         "new": old[:-1] + f", {product}]"}]}
     result = trial(s, report("contract_out_of_date", fix), tmp_path / "a")
     assert result.passed, result.checks
 
