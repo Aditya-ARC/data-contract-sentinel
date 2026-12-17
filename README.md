@@ -59,6 +59,25 @@ the gold tables. Every number below was checked against the tables:
 
 ![Genie answering "Which vendors are red, and who owns them?": 30 vendors, all long-tail, with the breakdown by owner](docs/images/03-genie-question.png)
 
+### One vendor, before and after
+
+Vendor V0788 uses the hardest layout: semicolons, numeric product codes, lowercase states,
+`20261130`-style dates and one-letter transaction codes. This is its file exactly as received,
+read straight from the landing volume:
+
+![V0788's raw file: product codes 1 to 4, lowercase states, dates like 20261130, transaction codes R and N](docs/images/04-before-raw-file.png)
+
+The same eight policies after mapping and validation, in silver: product names, upper-case
+states, real dates, readable transaction types and typed decimals:
+
+![The same eight V0788 policies in silver.statement_lines: MA, MEDSUPP, PDP, DENTAL; KS and NY; 2025-04-27; renewal and new](docs/images/05-after-silver-rows.png)
+
+Three of V0788's lines were not loaded. Each pays an agent who is not on the appointed roster,
+including a $157.33 chargeback. They sit in quarantine with the rule they broke and the raw
+record, waiting for review, while the vendor's other lines loaded normally:
+
+![Three quarantined V0788 rows, each failing agent_is_appointed, with the NPN, policy and amount from the raw record](docs/images/06-quarantine-row.png)
+
 ## How it works
 
 ```mermaid
@@ -127,6 +146,18 @@ landing volume -> bronze.vendor_files -> bronze.raw_records -> silver.statement_
                                                             -> gold.commission_monthly / vendor_scorecard / rule_failures
 ```
 
+The pipeline runs as one Databricks job, ingest then validate then publish, in about 7.5
+minutes for 1,000 vendors on serverless compute. Rerunning it is safe: silver is merged on the
+business key and the scorecard counts each vendor's latest run per period.
+
+![The vendor-contract-pipeline job run: ingest_bronze, map_validate and publish_gold all succeeded, 7m 31s](docs/images/08-job-run.png)
+
+Unity Catalog records the lineage of every table automatically, from the landing volume to gold:
+
+![Lineage, part 1: the landing volume feeds bronze.vendor_files, which feeds bronze.raw_records](docs/images/07a-lineage-bronze.png)
+
+![Lineage, part 2: ops.latest_outcomes feeds silver.statement_lines, which feeds gold.commission_monthly and its consumers](docs/images/07b-lineage-silver-gold.png)
+
 ## Investigation agent
 
 When a run has incidents, `contractsentinel investigate` hands each one to the agent. It reads
@@ -144,6 +175,20 @@ Root causes: `source_defect`, `code_regression`, `contract_out_of_date`, `schema
 `vendor_schema_drift`, `vendor_mapping_out_of_date`, `new_vendor`. For a vendor, the agent may
 only edit that vendor's override file; it never edits templates or the registry, and it never
 merges. Sensitive columns are masked before any sample reaches the model.
+
+**A live run.** On the 1,000-vendor month, with a cap of three vendor investigations, the agent
+opened three pull requests, one for each vendor that renamed `Agent NPN` to `Producer NPN`
+([#5](https://github.com/Aditya-ARC/data-contract-sentinel/pull/5),
+[#6](https://github.com/Aditya-ARC/data-contract-sentinel/pull/6),
+[#7](https://github.com/Aditya-ARC/data-contract-sentinel/pull/7)). Each fix is a two-line
+override for that vendor, proven by re-running the vendor's own file before the PR was opened.
+It filed issues for the cross-vendor VISION product line, for vendors that sent bad values,
+and for the unregistered vendor, with a drafted onboarding mapping. Each investigation cost
+under half a cent.
+
+![Pull request #5: the agent's incident report for V0078, blocked by column drift (Agent NPN renamed to Producer NPN)](docs/images/09a-agent-pr.png)
+
+![The agent's analysis: root cause vendor_schema_drift with evidence, the proposed override, and the fix status showing the vendor's file now passes](docs/images/09b-agent-analysis.png)
 
 The agent talks to a provider-neutral interface (`contractsentinel/llm/`). OpenAI is the
 default; set `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-6-luna`). Without a
