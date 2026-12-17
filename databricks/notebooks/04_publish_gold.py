@@ -3,7 +3,7 @@
 # MAGIC # 04 Publish gold
 # MAGIC Business-facing tables for the dashboard and the Genie space:
 # MAGIC * `gold.commission_monthly`: commissions by period, carrier, product line and state.
-# MAGIC * `gold.vendor_scorecard`: each vendor's health across every run.
+# MAGIC * `gold.vendor_scorecard`: each vendor's health across periods, using the latest run of each period.
 # MAGIC * `gold.rule_failures`: which rules fail most, at how many vendors, in the latest run.
 
 # COMMAND ----------
@@ -40,12 +40,15 @@ GROUP BY ALL
 
 spark.sql(f"""
 CREATE OR REPLACE TABLE {CATALOG}.gold.vendor_scorecard
-COMMENT 'Health of each vendor across all runs: pass rate, quarantined rows, drift events and current status.'
-AS WITH runs AS (
-  SELECT r.*, g.vendor_name
+COMMENT 'Health of each vendor across periods (latest run per period): pass rate, quarantined rows, drift events and current status.'
+AS WITH ranked AS (
+  -- latest run of each vendor and period: a rerun of the same period replaces it, never double counts
+  SELECT r.*, g.vendor_name,
+         ROW_NUMBER() OVER (PARTITION BY r.vendor_id, r.period ORDER BY r.run_at DESC) AS rn
   FROM {CATALOG}.ops.vendor_runs r
   LEFT JOIN {CATALOG}.config.vendor_registry g USING (vendor_id)
-)
+),
+runs AS (SELECT * FROM ranked WHERE rn = 1)
 SELECT
   vendor_id,
   max_by(vendor_name, run_at)                         AS vendor_name,
