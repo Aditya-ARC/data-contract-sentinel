@@ -176,15 +176,21 @@ Root causes: `source_defect`, `code_regression`, `contract_out_of_date`, `schema
 only edit that vendor's override file; it never edits templates or the registry, and it never
 merges. Sensitive columns are masked before any sample reaches the model.
 
-**A live run.** On the 1,000-vendor month, with a cap of three vendor investigations, the agent
-opened three pull requests, one for each vendor that renamed `Agent NPN` to `Producer NPN`
-([#5](https://github.com/Aditya-ARC/data-contract-sentinel/pull/5),
-[#6](https://github.com/Aditya-ARC/data-contract-sentinel/pull/6),
-[#7](https://github.com/Aditya-ARC/data-contract-sentinel/pull/7)). Each fix is a two-line
-override for that vendor, proven by re-running the vendor's own file before the PR was opened.
-It filed issues for the cross-vendor VISION product line, for vendors that sent bad values,
-and for the unregistered vendor, with a drafted onboarding mapping. Each investigation cost
-under half a cent.
+**Live runs.** On the 1,000-vendor month, with a cap of three vendor investigations per run,
+the agent opened six pull requests, each proven before it was opened by re-running the
+affected vendors' own files with the fix:
+
+| PR | Incident | Root cause | Fix |
+|---|---|---|---|
+| [#5](https://github.com/Aditya-ARC/data-contract-sentinel/pull/5), [#6](https://github.com/Aditya-ARC/data-contract-sentinel/pull/6), [#7](https://github.com/Aditya-ARC/data-contract-sentinel/pull/7) | three vendors renamed `Agent NPN` to `Producer NPN` | `vendor_schema_drift` | a two-line override per vendor |
+| [#9](https://github.com/Aditya-ARC/data-contract-sentinel/pull/9), [#10](https://github.com/Aditya-ARC/data-contract-sentinel/pull/10) | two Excel vendors switched to month-first dates | `vendor_mapping_out_of_date` | a date-format override per vendor |
+| [#8](https://github.com/Aditya-ARC/data-contract-sentinel/pull/8) | `VISION` product line rejected at 50 vendors | `contract_out_of_date` | one line in the contract, verified on 10 vendors |
+
+Vendors that sent bad values ([#2](https://github.com/Aditya-ARC/data-contract-sentinel/issues/2),
+[#3](https://github.com/Aditya-ARC/data-contract-sentinel/issues/3)) got issues to raise with the
+vendor, and the unregistered vendor got an issue with a drafted onboarding mapping
+([#4](https://github.com/Aditya-ARC/data-contract-sentinel/issues/4)). Open incidents are not
+filed twice, and each investigation cost about a cent or less.
 
 ![Pull request #5: the agent's incident report for V0078, blocked by column drift (Agent NPN renamed to Producer NPN)](docs/images/09a-agent-pr.png)
 
