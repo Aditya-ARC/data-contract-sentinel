@@ -1,0 +1,4 @@
+conversions:
+  statement_period_end: {date_format: "%m/%d/%Y"}
+  effective_date: {date_format: "%m/%d/%Y"}
+  payment_date: {date_format: "%m/%d/%Y"}
