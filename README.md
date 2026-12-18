@@ -108,6 +108,11 @@ flowchart LR
 - **Per-vendor isolation**: each file is validated, routed and scored on its own.
 - **Cross-vendor correlation** labels every failing rule `isolated`, `clustered`,
   `template_wide` or `widespread`.
+- **Drift caught from both sides**: when a vendor changes its layout, the file-arrival drift
+  check flags it and blocks only that vendor. When we change the contract, a template or an
+  override, `contractsentinel check-vendors` runs in CI and fails the pull request if any of the
+  1,000 vendors could no longer supply a required field or would send a value the contract
+  rejects, listing the vendors affected.
 - **Deterministic onboarding**: for an unknown vendor, the pipeline matches its columns to the
   contract by name similarity and by how well the values fit, guesses conversions, picks the
   closest template and drafts the registry row for review.
@@ -116,12 +121,15 @@ flowchart LR
 
 ```bash
 pip install -e ".[dev]"
-pytest                                          # 349 tests
+pytest                                          # 356 tests
 
 # Multi-vendor: generate a month of vendor files, then run the pipeline
 contractsentinel generate-vendors --vendors 1000 --landing data/landing
 contractsentinel run-vendors --landing data/landing --artifacts runs/vendors   # exit 1 = incidents
 contractsentinel investigate --runs runs/vendors --dry-run --no-llm            # what the agent would file
+
+# Check every vendor's mapping against the contract, no data needed (runs in CI)
+contractsentinel check-vendors
 
 # Draft a mapping for a new vendor from a sample file
 contractsentinel onboard data/landing/2026-11/V1001.csv --vendor-id V1001
@@ -204,7 +212,7 @@ key, the agent still files a deterministic report.
 
 | Workflow | When | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, pull requests | tests on Python 3.11 and 3.13 |
+| `ci.yml` | push to `main`, pull requests | tests on Python 3.11 and 3.13, and the vendor config check against the contract |
 | `vendor-pipeline.yml` | manual | generates vendor files, runs the multi-vendor pipeline, hands incidents to the agent |
 | `databricks-investigate.yml` | manual | downloads a Databricks run's artifacts and runs the same agent |
 | `pipeline.yml` | manual, or CSVs pushed to `landing/` | the single-contract orders pipeline and its agent job |
@@ -277,8 +285,8 @@ databricks/
 databricks.yml                 the pipeline as a Databricks job
 src/contractsentinel/
   contract.py, validator.py    contract loading, field rules and cross-field checks
-  vendors/                     readers, templates, registry, mapping, generator,
-                               pipeline, onboarding, spark_jobs
+  vendors/                     readers, templates, registry, mapping, config_check,
+                               generator, pipeline, onboarding, spark_jobs
   agent/                       tools, loop, schema, fixes, report, GitHub client, orchestration
   llm/                         provider-neutral interface and OpenAI client
   evals.py                     scenarios with known answers and deterministic scoring

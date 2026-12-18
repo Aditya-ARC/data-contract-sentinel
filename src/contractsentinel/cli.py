@@ -106,6 +106,19 @@ def _build_parser() -> argparse.ArgumentParser:
     ob.add_argument("--contract", default="contracts/commission_statement.yaml")
     ob.add_argument("--templates", default="vendors/templates")
 
+    cv = sub.add_parser(
+        "check-vendors",
+        help="Check every vendor's mapping against the contract (no data needed).",
+        description="Loads the registry, templates and per-vendor overrides and checks that each "
+        "vendor can still supply every field the contract requires, with values it accepts. Run in "
+        "CI so a contract or mapping change that would block vendors fails before it merges. "
+        "Exit code 1 when any vendor would fail.",
+    )
+    cv.add_argument("--contract", default="contracts/commission_statement.yaml")
+    cv.add_argument("--templates", default="vendors/templates")
+    cv.add_argument("--registry", default="vendors/registry.csv")
+    cv.add_argument("--overrides", help="Override folder (default: overrides/ next to the registry).")
+
     ev = sub.add_parser(
         "eval",
         help="Score models on scenarios with known answers.",
@@ -313,6 +326,19 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_check_vendors(args: argparse.Namespace) -> int:
+    from contractsentinel.vendors.config_check import check_repo_configs
+
+    report = check_repo_configs(load_contract(args.contract), args.templates, args.registry, args.overrides)
+    text = report.to_markdown()
+    print(text, end="")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    return EXIT_OK if report.ok else EXIT_VIOLATIONS
+
+
 def _cmd_summarize(args: argparse.Namespace) -> int:
     print(render_summary(args.runs), end="")
     return EXIT_OK
@@ -335,6 +361,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_run_vendors(args)
         if args.command == "onboard":
             return _cmd_onboard(args)
+        if args.command == "check-vendors":
+            return _cmd_check_vendors(args)
         return _cmd_run(args)
     except (ContractError, RuntimeError, ValueError, OSError) as exc:  # includes GitHubError
         print(f"error: {exc}", file=sys.stderr)

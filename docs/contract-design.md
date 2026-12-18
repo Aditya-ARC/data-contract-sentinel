@@ -105,6 +105,22 @@ The contract is a single versioned YAML file in Git. Changes go through a pull r
 tests, and the version number moves with the change. The agent may propose contract changes,
 but only a person merges them.
 
+Drift can come from either side. When a vendor changes its file layout, the drift check
+catches it as the file arrives and blocks only that vendor. When we change the contract, a
+template or an override, the vendor config check (`contractsentinel check-vendors`, run in CI
+on every pull request) catches it before it merges. It needs no data: for each of the 1,000
+vendors, with its overrides applied, it checks that
+
+- every mapped field still exists in the contract,
+- every required field has a source column or a constant,
+- constants and value-map targets are values the contract accepts,
+
+and that no override file belongs to a vendor missing from the registry. A failure lists the
+problem and the vendors it affects. For example, removing `DENTAL` from `product_line` flags
+the 139 vendors whose coded template maps product code `4` to `DENTAL`, and adding a required
+field flags every vendor that has no column for it. Without this check, each of those vendors
+would only find out when its next file was blocked.
+
 ## Why the agent does not validate
 
 Validation is deterministic code: the same file always gets the same decision, and every
